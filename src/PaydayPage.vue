@@ -1,0 +1,590 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { call, keepTyped, type AheadRow, type Page, type PastRow, type Ready } from './core'
+import { day, daysBetween, lang, setLang, t, today } from './words'
+
+const props = defineProps<{ page: Ready }>()
+const emit = defineEmits<{ change: [Page] }>()
+
+// ---- Past: only the rows in view are drawn, so years of entries stay smooth.
+type Line = { key: string; forward?: string; row?: PastRow; date?: string }
+const lines = computed<Line[]>(() => {
+  const out: Line[] = []
+  let last = ''
+  props.page.past.forEach((row, i, all) => {
+    // Each salary starts a new page of the book, as on paper.
+    if (row.kind === 'salary' && i > 0) out.push({ key: `f${row.id}`, forward: all[i - 1].balance.text })
+    out.push({ key: `e${row.id}`, row, date: row.day === last ? '' : row.day })
+    last = row.day
+  })
+  return out
+})
+const scroller = ref<HTMLElement>()
+const probe = ref<HTMLElement>()
+const now = ref<HTMLElement>()
+const rowHeight = ref(40)
+const top = ref(0)
+const height = ref(800)
+const first = computed(() => Math.max(0, Math.floor(top.value / rowHeight.value) - 8))
+const shown = computed(() => lines.value.slice(first.value, first.value + Math.ceil(height.value / rowHeight.value) + 16))
+const year = today().slice(0, 4)
+const dateText = (iso: string) => day(iso, { year: iso.slice(0, 4) !== year && iso.slice(5, 7) === '01' && iso.slice(8) < '08' })
+
+function measure() {
+  if (!scroller.value || !probe.value) return
+  rowHeight.value = probe.value.getBoundingClientRect().height
+  height.value = scroller.value.clientHeight
+}
+/** Shows as much of what is coming as fits, but never pushes today out of view. */
+function toToday() {
+  const s = scroller.value, n = now.value
+  if (s && n) s.scrollTop = Math.min(s.scrollHeight - s.clientHeight, n.offsetTop - rowHeight.value * 2)
+}
+let sizes: ResizeObserver
+onMounted(async () => {
+  measure()
+  await nextTick()
+  toToday()
+  sizes = new ResizeObserver(() => {
+    measure()
+    nextTick(toToday)
+  })
+  sizes.observe(scroller.value!)
+  amountBox.value?.focus({ preventScroll: true })
+  addEventListener('keydown', keys)
+})
+onBeforeUnmount(() => {
+  sizes.disconnect()
+  removeEventListener('keydown', keys)
+})
+
+const names = computed(() => new Map(props.page.accounts.map((a) => [a.id, a.name])))
+const name = (id: number | null) => (id == null ? '' : (names.value.get(id) ?? ''))
+const accountOf = (r: PastRow) => (r.kind === 'transfer' ? [name(r.from), name(r.to)].filter(Boolean).join(' → ') : name(r.from ?? r.to))
+const label = (r: PastRow) => r.note || (r.kind === 'salary' ? t.value.salary : t.value[r.kind])
+const aheadLabel = (r: AheadRow) => (r.kind === 'card' ? `${t.value.card}: ${r.name}` : r.name)
+
+// ---- Writing a line. What is typed is kept until it is saved, even if the app closes.
+type Kind = 'spent' | 'bill' | 'salary'
+const draft = ref({ kind: 'spent' as Kind, amount: '', note: '', account: 0, due: '' })
+keepTyped('entry', draft)
+watch(
+  () => props.page.accounts,
+  (list) => {
+    if (!list.some((a) => a.id === draft.value.account)) draft.value.account = list[0]?.id ?? 0
+  },
+  { immediate: true },
+)
+const amountBox = ref<HTMLInputElement>()
+const problem = ref('')
+const said = ref('')
+const fresh = ref('')
+const busy = ref(false)
+
+async function run(command: string, args: Record<string, unknown>, message: string) {
+  if (busy.value) return false
+  busy.value = true
+  const before = new Set([...props.page.past.map((r) => `e${r.id}`), ...props.page.ahead.map((r) => r.kind + r.id)])
+  try {
+    const next = await call(command, args)
+    problem.value = ''
+    said.value = message
+    emit('change', next)
+    if (next.state === 'ready') {
+      fresh.value = [...next.past.map((r) => `e${r.id}`), ...next.ahead.map((r) => r.kind + r.id)].find((k) => !before.has(k)) ?? ''
+    }
+    await nextTick()
+    toToday()
+    return true
+  } catch (e) {
+    problem.value = t.value.errors[String(e)] ?? t.value.errors.other
+    said.value = ''
+    return false
+  } finally {
+    busy.value = false
+  }
+}
+async function save() {
+  const { kind, amount, note, account, due } = draft.value
+  const ok = kind === 'bill'
+    ? await run('add_bill', { amount, note, due: due || props.page.payday }, t.value.saved.bill)
+    : await run(kind === 'salary' ? 'salary' : 'spend', { amount, note, account }, t.value.saved[kind])
+  if (ok) Object.assign(draft.value, { kind: 'spent', amount: '', note: '', due: '' })
+  await nextTick()
+  amountBox.value?.focus({ preventScroll: true })
+}
+const undo = () => run('undo', {}, t.value.undone)
+
+const paying = ref(0)
+const payFrom = ref(0)
+async function startPaying(bill: number) {
+  payFrom.value = draft.value.account
+  if (props.page.accounts.length === 1) return pay(bill)
+  paying.value = bill
+  await nextTick()
+  document.getElementById('pay-from')?.focus()
+}
+async function pay(bill: number) {
+  if (await run('pay_bill', { bill, account: payFrom.value || props.page.accounts[0].id }, t.value.saved.paid)) paying.value = 0
+}
+
+/** Typing a number anywhere starts an entry; Ctrl+Z takes the last one back. */
+function keys(e: KeyboardEvent) {
+  const typing = (e.target as HTMLElement).matches('input, select')
+  if ((e.ctrlKey || e.metaKey) && e.key === 'z') {
+    const box = e.target as HTMLInputElement
+    if (typing && box.value && box.tagName === 'INPUT') return
+    e.preventDefault()
+    if (props.page.can_undo) undo()
+  } else if (!typing && !e.ctrlKey && !e.altKey && !e.metaKey && /^[0-9.]$/.test(e.key)) {
+    toToday()
+    amountBox.value?.focus({ preventScroll: true })
+  } else if (e.key === 'Escape') paying.value = 0
+}
+const working = ref(false)
+const stale = computed(() => {
+  const n = props.page.checked ? daysBetween(props.page.checked, today()) : 0
+  return n >= 7 ? n : 0
+})
+/** Money columns widen together when an amount needs it, so nothing spills or is cut. */
+const widths = computed(() => {
+  let move = 0, balance = 0
+  for (const r of [...props.page.past, ...props.page.ahead]) {
+    move = Math.max(move, r.out?.length ?? 0, ('in' in r && r.in?.length) || 0)
+    balance = Math.max(balance, r.balance.text.length)
+  }
+  return { '--w-move': `${move}ch`, '--w-balance': `${balance + 1}ch` }
+})
+</script>
+
+<template>
+  <div class="book" :style="widths">
+    <div ref="probe" class="probe" aria-hidden="true" />
+    <div class="heads line gutter" aria-hidden="true">
+      <span>{{ t.date }}</span><span>{{ t.entry }}</span><span class="acct">{{ t.account }}</span>
+      <span class="money out"><span class="full">{{ t.out }}</span><span class="slim">{{ t.amount }}</span></span><span class="money in">{{ t.in }}</span><span class="money bal">{{ t.balance }}</span>
+    </div>
+
+    <main ref="scroller" class="pages gutter" tabindex="-1" @scroll.passive="top = scroller!.scrollTop">
+      <div class="filler line" aria-hidden="true"><i class="out" /><i class="in" /><i class="bal" /></div>
+      <div role="table" :aria-label="t.entry" :aria-rowcount="lines.length" class="past" :style="{ height: `${lines.length * rowHeight}px` }">
+        <div
+          v-for="(l, i) in shown" :key="l.key" role="row" :aria-rowindex="first + i + 1" class="line row"
+          :class="{ forward: l.forward, moved: l.row?.kind === 'transfer' && l.row.in, fresh: l.key === fresh }" :style="{ transform: `translateY(${(first + i) * rowHeight}px)` }"
+        >
+          <template v-if="l.row">
+            <span role="cell" class="date">{{ l.date && dateText(l.date) }}</span>
+            <span role="cell" class="what" :title="label(l.row)">{{ label(l.row) }}</span>
+            <span role="cell" class="acct" :title="accountOf(l.row)">{{ accountOf(l.row) }}</span>
+            <span role="cell" class="money out">{{ l.row.out }}</span>
+            <span role="cell" class="money in">{{ l.row.in }}</span>
+            <span role="cell" class="money bal" :class="{ short: l.row.balance.negative }">{{ l.row.balance.text }}</span>
+          </template>
+          <template v-else>
+            <span role="cell" /><span role="cell" class="what">{{ t.forward }}</span><span role="cell" class="acct" /><span role="cell" class="out" /><span role="cell" class="in" />
+            <span role="cell" class="money bal">{{ l.forward }}</span>
+          </template>
+        </div>
+      </div>
+
+      <section ref="now" class="now" :aria-label="t.today">
+        <div class="line row have">
+          <strong class="date">{{ t.today }}</strong>
+          <span class="what">{{ day(today(), { week: true }) }}</span>
+          <p id="line-message" class="message" role="status" :class="{ wrong: problem }">
+            {{ problem || said }}
+            <button v-if="!problem && said && page.can_undo && said !== t.undone" type="button" class="quiet" @click="undo">{{ t.undo }}</button>
+          </p>
+          <span class="in money soft nowlabel">{{ t.now }}</span>
+          <strong class="money bal" :class="{ short: page.now.negative }">{{ page.now.text }}</strong>
+        </div>
+        <form class="line write" @submit.prevent="save">
+          <input
+            ref="amountBox" v-model="draft.amount" class="field money w-amount" inputmode="decimal" autocomplete="off" maxlength="24"
+            :placeholder="t.amount" :aria-label="t.amount" :aria-invalid="!!problem" aria-describedby="line-message" @input="problem = ''"
+          />
+          <input v-model="draft.note" class="field w-note" autocomplete="off" maxlength="120" :placeholder="t.note[draft.kind]" :aria-label="t.note[draft.kind]" />
+          <input v-if="draft.kind === 'bill'" class="field w-acct" type="date" :aria-label="t.due" :value="draft.due || page.payday" @input="draft.due = ($event.target as HTMLInputElement).value" />
+          <select v-else v-model="draft.account" class="field w-acct" :aria-label="t.spentFrom">
+            <option v-for="a in page.accounts" :key="a.id" :value="a.id">{{ a.name }}</option>
+          </select>
+          <button class="main w-save">{{ t.add }}</button>
+          <select v-model="draft.kind" class="field w-kind" :aria-label="t.kind">
+            <option value="spent">{{ t.spent }}</option><option value="bill">{{ t.bill }}</option><option value="salary">{{ t.salary }}</option>
+          </select>
+        </form>
+      </section>
+
+      <div role="table" :aria-label="t.left" class="ahead">
+        <div v-for="r in page.ahead" :key="r.kind + r.id" role="row" class="line row coming" :class="{ fresh: r.kind + r.id === fresh }">
+          <span role="cell" class="date">{{ r.kind === 'bill' ? day(r.day) : '' }}</span>
+          <span role="cell" class="what" :title="aheadLabel(r)"><b v-if="r.overdue" class="tag">{{ t.overdue }}</b>{{ aheadLabel(r) }}</span>
+          <span role="cell" class="acct act">
+            <template v-if="paying === r.id && r.kind === 'bill'">
+              <select id="pay-from" v-model="payFrom" class="field" :aria-label="t.paidFrom" @keydown.enter.prevent="pay(r.id)">
+                <option v-for="a in page.accounts" :key="a.id" :value="a.id">{{ a.name }}</option>
+              </select>
+              <button class="quiet" @click="pay(r.id)">{{ t.paid }}</button>
+            </template>
+            <button v-else-if="r.kind === 'bill'" class="quiet" :aria-label="`${t.paid}: ${r.name}`" @click="startPaying(r.id)">{{ t.paid }}</button>
+            <template v-else>{{ r.kind === 'set_aside' ? t.setAside : '' }}</template>
+          </span>
+          <span role="cell" class="money out">{{ r.out }}</span>
+          <span role="cell" class="money in"><b v-if="r.short" class="tag short">{{ t.shortHere }}</b></span>
+          <span role="cell" class="money bal" :class="{ short: r.short }">{{ r.balance.text }}</span>
+        </div>
+        <p v-if="!page.ahead.length" class="line row hint"><span /><span class="wide">{{ t.noBills }}</span></p>
+      </div>
+    </main>
+
+    <footer class="gutter">
+      <div v-if="working" id="working" class="working">
+        <span v-for="a in page.accounts" :key="a.id">{{ a.name }} <span class="money" :class="{ short: a.balance.negative }">{{ a.balance.text }}</span></span>
+        <button class="quiet" :lang="lang === 'en' ? 'fil' : 'en'" @click="setLang(lang === 'en' ? 'fil' : 'en')">{{ lang === 'en' ? 'Filipino' : 'English' }}</button>
+      </div>
+      <div class="total">
+        <strong class="date" :title="t.payday(day(page.payday, { week: true }))">{{ day(page.payday) }}</strong>
+        <div class="words">
+          <h1>{{ page.left.negative ? t.shortBy : t.left }}</h1>
+          <p v-if="page.payday_overdue">{{ page.payday === today() ? t.paydayToday : t.paydayLate(day(page.payday)) }}</p>
+          <p v-if="page.short" class="short">{{ page.short.name ? t.runsOut(day(page.short.day), page.short.name) : t.alreadyOut }}</p>
+          <p v-if="page.date_warning">{{ t.dateWarning }}</p>
+          <p v-else-if="stale">{{ t.stale(stale) }}</p>
+        </div>
+        <div class="sum" aria-live="polite">
+          <p class="answer money" :class="{ short: page.left.negative, long: page.left.text.length > 12 }">{{ page.left.negative ? '-' : '' }}₱{{ page.left.text.replace('-', '') }}</p>
+          <p v-if="!page.left.negative && !page.payday_overdue" class="perday money"><strong>₱{{ page.per_day.text }}</strong> {{ t.aDay(page.days) }}</p>
+        </div>
+        <p class="tools"><button class="quiet" :aria-expanded="working" aria-controls="working" @click="working = !working">{{ t.where }}</button></p>
+      </div>
+    </footer>
+  </div>
+</template>
+
+<style scoped>
+.book {
+  --move: max(7rem, var(--w-move));
+  --cols: 5.25rem minmax(8rem, 1fr) minmax(8rem, 13rem) var(--move) var(--move) max(8.5rem, var(--w-balance));
+  height: 100%;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+.gutter {
+  scrollbar-gutter: stable;
+  padding-inline: var(--margin);
+}
+.line {
+  display: grid;
+  grid-template-columns: var(--cols);
+  column-gap: var(--s4);
+  align-items: center;
+}
+.heads {
+  overflow-y: hidden;
+  padding-block: var(--s2);
+  color: var(--ink-soft);
+  border-bottom: var(--line-ink) solid var(--rule-ink);
+}
+.heads > span {
+  font: var(--strong) var(--text-small) / 1.2 var(--font-narrow);
+}
+.pages {
+  position: relative;
+  overflow-y: auto;
+  overflow-anchor: none;
+  display: flex;
+  flex-direction: column;
+}
+.pages:focus {
+  outline: none;
+}
+/* Unused lines above a new ledger stay ruled, like any fresh page. */
+.filler {
+  flex: 1;
+  background: repeating-linear-gradient(to top, var(--rule) 0 var(--line), transparent var(--line) var(--row));
+}
+/* The pad's printed money columns. */
+.filler > *,
+.row > .out,
+.row > .in,
+.row > .bal {
+  align-self: stretch;
+  line-height: calc(var(--row) - var(--line));
+  border-left: var(--line) solid var(--rule);
+}
+.filler > .out {
+  grid-area: 1 / 4;
+}
+.filler > .in {
+  grid-area: 1 / 5;
+}
+.filler > .bal {
+  grid-area: 1 / 6;
+}
+.forward > span {
+  line-height: calc(var(--row) - 3px) !important;
+}
+.have > .in,
+.have > .bal {
+  border-color: transparent !important;
+}
+.slim {
+  display: none;
+}
+.probe {
+  position: absolute;
+  visibility: hidden;
+  height: var(--row);
+}
+.past {
+  position: relative;
+  flex: none;
+}
+.row {
+  height: var(--row);
+  border-bottom: var(--line) solid var(--rule);
+}
+.past .row {
+  position: absolute;
+  inset-inline: 0;
+}
+.date {
+  white-space: nowrap;
+}
+.what,
+.acct {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.date,
+.acct,
+.soft {
+  color: var(--ink-soft);
+}
+strong.date {
+  color: var(--ink);
+}
+.forward {
+  color: var(--ink-soft);
+  border-bottom: 3px double var(--rule-ink);
+}
+.now {
+  background: var(--paper-lit);
+  margin-inline: calc(-1 * var(--margin));
+  padding-inline: var(--margin);
+  border-block: var(--line) solid var(--rule-field);
+}
+.have {
+  border: 0;
+  height: auto;
+  min-height: var(--row);
+}
+.write {
+  padding-block: var(--s1);
+}
+.w-kind { grid-area: 1 / 1; padding: 0 0 0 var(--s1); }
+.w-note { grid-area: 1 / 2; }
+.w-acct { grid-area: 1 / 3; }
+.w-amount { grid-area: 1 / 4 / 2 / 6; font-size: var(--text-large); font-weight: var(--strong); }
+.w-save { grid-area: 1 / 6; }
+.message {
+  grid-column: 3 / 5;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+.wrong {
+  font-weight: var(--strong);
+}
+/* What has not happened yet is pencilled in: softer ink on dotted lines. */
+.coming,
+.hint {
+  color: var(--ink-soft);
+  border-bottom-style: dotted;
+  border-bottom-color: var(--rule-field);
+}
+.coming .bal {
+  color: var(--ink);
+}
+.coming .short {
+  color: var(--short);
+}
+.tag {
+  margin-right: var(--s2);
+  font: var(--strong) var(--text-small) / 1 var(--font-narrow);
+}
+.tag {
+  color: var(--ink);
+}
+.act {
+  overflow: visible;
+  display: flex;
+  gap: var(--s1);
+}
+.act > .quiet:first-child {
+  margin-left: calc(-1 * var(--s2));
+}
+.hint {
+  margin: 0;
+}
+.wide {
+  grid-column: 2 / -1;
+}
+footer {
+  overflow-y: hidden;
+  padding-block: var(--s3) var(--s4);
+  border-top: var(--line-ink) solid var(--rule-ink);
+}
+.sum {
+  display: contents;
+}
+.working {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s6);
+  padding-bottom: var(--s3);
+  max-height: 8rem;
+  overflow-y: auto;
+}
+.total {
+  display: grid;
+  grid-template-columns: 5.25rem minmax(0, 1fr) auto;
+  column-gap: var(--s4);
+  align-items: first baseline;
+}
+.total p,
+.total h1 {
+  margin: 0;
+}
+h1 {
+  font-size: var(--text-large);
+  font-weight: var(--strong);
+}
+.tools {
+  grid-area: 2 / 2;
+  margin-left: calc(-1 * var(--s2)) !important;
+  font-size: var(--text-small);
+}
+.answer {
+  font-size: var(--text-answer);
+  font-weight: var(--strong);
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  border-bottom: 6px double var(--rule-ink);
+}
+.answer.long {
+  font-size: calc(var(--text-answer) * 0.65);
+}
+.perday {
+  grid-area: 2 / 3;
+  padding-top: var(--s1);
+}
+.perday strong {
+  font-size: var(--text-large);
+}
+.fresh {
+  animation: write var(--settle) var(--ease);
+}
+@keyframes write {
+  from {
+    background: var(--paper-lit);
+  }
+}
+/* Narrow, or very large text: date, entry, one amount, balance. */
+@container app (max-width: 47.5rem) {
+  .book {
+    --cols: 3.5rem minmax(0, 1fr) max(5.25rem, var(--w-move)) max(6rem, var(--w-balance));
+  }
+  .line {
+    column-gap: var(--s2);
+  }
+  .full,
+  .heads .in,
+  .heads .acct,
+  .past .acct,
+  .past .moved .in,
+  .have .what {
+    display: none;
+  }
+  .slim {
+    display: inline;
+  }
+  .filler > .in,
+  .forward .in,
+  .forward .out {
+    display: none;
+  }
+  .filler > .out {
+    grid-area: 1 / 3;
+  }
+  .filler > .bal {
+    grid-area: 1 / 4;
+  }
+  .forward .what {
+    grid-column: 2 / 4;
+  }
+  .out,
+  .in {
+    grid-area: 1 / 3;
+  }
+  .bal {
+    grid-area: 1 / 4;
+  }
+  .past .in:not(:empty)::before {
+    content: '+';
+  }
+  .ahead .in:empty {
+    display: none;
+  }
+  .have .in {
+    grid-area: 1 / 2 / 2 / 4;
+  }
+  .message {
+    grid-area: 2 / 1 / 3 / -1;
+  }
+  .write {
+    grid-template-columns: 2fr 3fr 2fr;
+    row-gap: var(--s1);
+  }
+  .w-amount { grid-area: 1 / 1 / 2 / 3; }
+  .w-save { grid-area: 1 / 3; }
+  .w-note { grid-area: 2 / 1 / 3 / 4; }
+  .w-kind { grid-area: 3 / 1; }
+  .w-acct { grid-area: 3 / 2 / 4 / 4; }
+  .coming {
+    height: auto;
+    min-height: var(--row);
+  }
+  .coming .act {
+    grid-area: 2 / 2 / 3 / -1;
+  }
+  .coming .in {
+    grid-area: 2 / 4;
+    border: 0;
+  }
+  .total {
+    grid-template-columns: 3.5rem auto minmax(0, 1fr);
+    column-gap: var(--s2);
+  }
+  .words {
+    grid-area: 1 / 2 / 2 / 4;
+  }
+  .tools {
+    grid-area: 3 / 1 / 4 / 3;
+  }
+  .perday {
+    grid-area: 3 / 3;
+    white-space: normal;
+  }
+  .answer {
+    grid-area: 2 / 1 / 3 / 4;
+    font-size: calc(var(--text-answer) * 0.8);
+  }
+  .answer.long {
+    font-size: calc(var(--text-answer) * 0.55);
+  }
+}
+</style>

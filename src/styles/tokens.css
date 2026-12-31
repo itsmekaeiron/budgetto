@@ -1,0 +1,76 @@
+/* Every colour, size, rule and movement in the app. Screens use these names and
+   never their own values. Light and dark are designed separately. */
+:root {
+  /* Light: "Ledger" */
+  --paper: #e9efe3;          /* the page */
+  --paper-lit: #f7faf3;      /* where you can write */
+  --paper-press: #dce5d5;    /* hover and press */
+  --ink: #1d2a24;            /* what is written */
+  --ink-soft: #4a5b51;       /* headings, dates, what has not happened yet */
+  --accent: #1f4b8f;         /* the main action only */
+  --accent-press: #173a70;
+  --on-accent: #ffffff;
+  --short: #a02a1c;          /* shortfalls, always beside a sign or word */
+  --rule: #c3cfbb;           /* the pad's printed lines; decoration */
+  --rule-field: #76877a;     /* edges of things you can use */
+  --rule-ink: #1d2a24;       /* totals */
+
+  /* Type: few sizes, clear jumps */
+  --font: 'IBM Plex Sans', 'Segoe UI', sans-serif;
+  --font-narrow: 'IBM Plex Sans Condensed', 'IBM Plex Sans', 'Segoe UI', sans-serif;
+  --text-small: 0.8125rem;
+  --text: 0.9375rem;
+  --text-large: 1.375rem;
+  --text-answer: 3.25rem;
+  --regular: 400;
+  --strong: 600;
+
+  /* Space */
+  --s1: 0.25rem;
+  --s2: 0.5rem;
+  --s3: 0.75rem;
+  --s4: 1rem;
+  --s6: 1.5rem;
+  --s8: 2rem;
+
+  /* The ledger */
+  --row: 2.5rem;
+  --control: 2.25rem;
+  --corner: 0.1875rem;
+  --line: 1px;
+  --line-ink: 2px;
+  --margin: clamp(var(--s3), 3vw, var(--s8));
+
+  /* Motion: only to show where something went */
+  --quick: 120ms;
+  --settle: 420ms;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    /* Dark: "Night Books". The lit writing line and softer rules keep the page readable
+       without glowing; the accent is a lighter ink, not the same blue. */
+    --paper: #141a17;
+    --paper-lit: #212b26;
+    --paper-press: #29352f;
+    --ink: #e4e9e0;
+    --ink-soft: #a3b3a7;
+    --accent: #8db0e8;
+    --accent-press: #a9c4ef;
+    --on-accent: #0f1a2b;
+    --short: #f29a8c;
+    --rule: #2a352f;
+    --rule-field: #6f8276;
+    --rule-ink: #b9c5b9;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --quick: 0ms;
+    --settle: 0ms;
+  }
+}
