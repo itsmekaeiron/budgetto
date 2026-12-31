@@ -1,6 +1,6 @@
 use crate::{view, view::Page, Data};
 use budgetto_core::*;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tauri::State;
 
 /// Errors reach the page as short codes, which it turns into plain words. They
@@ -17,6 +17,9 @@ pub fn code(e: Error) -> &'static str {
         Error::NameTaken => "name_taken",
         Error::AlreadyPaid => "already_paid",
         Error::SameAccount => "same_account",
+        Error::AccountNotEmpty => "account_not_empty",
+        Error::LastAccount => "last_account",
+        Error::RemovedAccount => "removed_account",
         Error::NothingToUndo => "nothing_to_undo",
         Error::NewerVersion => "newer_version",
         Error::Io(_) | Error::Db(_) => "storage",
@@ -65,7 +68,7 @@ pub fn page(data: State<Data>, today: &str) -> Answer<Page> {
     with(&data, today, |_, _| Ok(()))
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Payday {
     rule: String,
     /// A known payday, for "every two weeks".
@@ -75,6 +78,21 @@ pub struct Payday {
 }
 
 impl Payday {
+    pub fn of(s: &Schedule) -> Payday {
+        let (rule, from, day) = match s.rule {
+            Rule::FifteenthAndLast => ("15_last", None, None),
+            Rule::FifteenthAndThirtieth => ("15_30", None, None),
+            Rule::EveryTwoWeeks { from } => ("two_weeks", Some(from.to_string()), None),
+            Rule::Monthly { day } => ("monthly", None, Some(day)),
+        };
+        let shift = match s.shift {
+            Shift::Earlier => "earlier",
+            Shift::Later => "later",
+            Shift::None => "none",
+        };
+        Payday { rule: rule.into(), from, day, shift: shift.into() }
+    }
+
     fn schedule(&self) -> Result<Schedule> {
         let rule = match self.rule.as_str() {
             "15_last" => Rule::FifteenthAndLast,
@@ -110,6 +128,52 @@ pub struct Start {
     amount: String,
 }
 
+fn account_kind(text: &str) -> AccountKind {
+    match text {
+        "ewallet" => AccountKind::EWallet,
+        "bank" => AccountKind::Bank,
+        _ => AccountKind::Cash,
+    }
+}
+
+/// The shared words for an empty name talk about bills.
+fn about_account(code: &'static str) -> &'static str {
+    if code == "empty_name" {
+        "account_name"
+    } else {
+        code
+    }
+}
+
+#[tauri::command]
+pub fn add_account(data: State<Data>, today: &str, account: Start) -> Answer<Page> {
+    with(&data, today, |s, day| {
+        // Nothing typed means nothing in it.
+        let amount = if account.amount.trim().is_empty() { Centavos::ZERO } else { Centavos::parse(&account.amount)? };
+        s.add_account(&account.name, account_kind(&account.kind), true, amount, day).map(drop)
+    })
+    .map_err(about_account)
+}
+
+#[tauri::command]
+pub fn rename_account(data: State<Data>, today: &str, id: Id, name: &str) -> Answer<Page> {
+    with(&data, today, |s, _| s.edit_account(id, name, true)).map_err(about_account)
+}
+
+#[tauri::command]
+pub fn remove_account(data: State<Data>, today: &str, id: Id) -> Answer<Page> {
+    with(&data, today, |s, _| s.archive_account(id))
+}
+
+#[tauri::command]
+pub fn change_payday(data: State<Data>, today: &str, payday: Payday, paid_today: bool) -> Answer<Page> {
+    with(&data, today, |s, day| {
+        let mut schedule = payday.schedule()?;
+        schedule.holidays = s.schedule()?.holidays;
+        s.set_schedule(&schedule, day, paid_today)
+    })
+}
+
 #[tauri::command]
 pub fn set_up(data: State<Data>, today: &str, accounts: Vec<Start>, payday: Payday, paid_today: bool) -> Answer<Page> {
     with(&data, today, |store, today| {
@@ -117,14 +181,7 @@ pub fn set_up(data: State<Data>, today: &str, accounts: Vec<Start>, payday: Payd
         let schedule = payday.schedule()?;
         let read = accounts
             .iter()
-            .map(|a| {
-                let kind = match a.kind.as_str() {
-                    "ewallet" => AccountKind::EWallet,
-                    "bank" => AccountKind::Bank,
-                    _ => AccountKind::Cash,
-                };
-                Ok((a.name.as_str(), kind, Centavos::parse(&a.amount)?))
-            })
+            .map(|a| Ok((a.name.as_str(), account_kind(&a.kind), Centavos::parse(&a.amount)?)))
             .collect::<Result<Vec<_>>>()?;
         let mut existing = store.accounts()?;
         for (name, kind, amount) in read {
@@ -274,7 +331,7 @@ pub fn pay_bill(data: State<Data>, today: &str, bill: Id, account: Id) -> Answer
 
 #[tauri::command]
 pub fn undo(data: State<Data>, today: &str) -> Answer<Page> {
-    with(&data, today, |s, _| if view::can_undo(s)? { s.undo().map(drop) } else { Err(Error::NothingToUndo) })
+    with(&data, today, |s, _| if s.can_undo()? { s.undo().map(drop) } else { Err(Error::NothingToUndo) })
 }
 
 /// One account in a balance check, as typed.

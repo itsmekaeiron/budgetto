@@ -27,6 +27,7 @@ const tests = {
     await a.js(`document.querySelector('#a0').select()`)
     await a.type('1,234.5'); await a.key('Tab'); await a.type('500')
     await a.click('.paid input')
+    await a.until(`document.querySelector('.next').innerText.includes('Jan 15')`, 'with today counted, the next payday is the one after')
     await a.shot('flow-setup')
     await a.js(`document.querySelector('#a0').focus()`); await a.key('Enter')
     await a.until(`document.querySelector('.answer')`)
@@ -326,6 +327,73 @@ const tests = {
     await clean(old)
     return [dir, b]
   },
+  async 'accounts: add, rename, remove, and one that comes back'() {
+    const dir = folder('normal'), a = await open(dir)
+    const said = (text) => a.until(`document.querySelector('.accounts .message').innerText.includes(${JSON.stringify(text)})`)
+    const alert = (text) => a.until(`document.querySelector('.accounts [role=alert]').innerText.includes(${JSON.stringify(text)})`)
+    const opened = () => a.until(`document.querySelector('.accounts .editor')?.contains(document.activeElement)`)
+    await a.click('.tools button', 'Accounts'); await a.until(`document.activeElement.matches('.accounts .name')`)
+    await a.shot('accounts')
+    await a.click('.add'); await opened()
+    await a.key('Enter'); await alert('Give the account a name')
+    await a.type('gcash'); await a.key('Enter'); await alert('same name')
+    await a.js('document.activeElement.select()')
+    await a.type('Maya'); await a.key('Tab'); await a.key('Tab'); await a.type('5oo'); await a.key('Enter'); await alert('1234.50')
+    await a.shot('accounts-add')
+    await a.js('document.activeElement.select()'); await a.type('500'); await a.key('Enter')
+    await said('Account added'); await total(a, '₱11,018.00')
+    assert.equal(await a.js(`return document.activeElement.className`), 'quiet add', 'focus goes back')
+    await a.key('z', 2); await total(a, '₱10,518.00'); await a.until(`!document.querySelector('.list').innerText.includes('Maya')`)
+    await a.click('.add'); await opened(); await a.type('Maya'); await a.key('Tab'); await a.key('Tab'); await a.type('500'); await a.key('Enter'); await total(a, '₱11,018.00')
+    // One with money in it cannot go.
+    await a.click('.accounts .name', 'Maya'); await opened()
+    await a.type('Maya Wallet'); await a.key('Enter'); await said('Name changed')
+    await a.click('.accounts .name', 'Maya Wallet'); await opened()
+    await a.click('.editor .quiet', 'Remove'); await alert('still money in it')
+    await a.shot('accounts-remove')
+    await a.key('Escape'); await a.until(`!document.querySelector('.accounts .editor')`)
+    assert.match(await a.js('return document.activeElement.innerText'), /Maya Wallet/)
+    await a.key('Escape'); await a.until(`!document.querySelector('.accounts')`)
+    assert.equal(await a.js('return document.activeElement.innerText'), 'Accounts')
+    const maya = await a.js(`return [...document.querySelectorAll('.w-acct option')].find(o=>o.innerText==='Maya Wallet').value`)
+    await set(a, '.w-acct', maya)
+    await a.js(`document.querySelector('.w-amount').focus()`); await a.type('500'); await a.key('Tab'); await a.type('Sapatos'); await a.key('Enter'); await total(a, '₱10,518.00')
+    await a.click('.tools button', 'Accounts'); await a.until(`document.querySelector('.accounts')`)
+    await a.click('.accounts .name', 'Maya Wallet'); await opened(); await a.click('.editor .quiet', 'Remove'); await said('Account removed')
+    await a.key('Escape'); await a.until(`!document.querySelector('.accounts')`)
+    // Its old entry still says where it was paid from, and a new amount brings it back.
+    assert.match(await a.text('.past'), /Sapatos\s+Maya Wallet/)
+    await openLine(a, 'Sapatos')
+    assert.equal(await a.js(`return document.querySelector('.editor .f-acct select').selectedOptions[0].innerText`), 'Maya Wallet')
+    await a.type('400'); await a.key('Enter'); await total(a, '₱10,618.00')
+    await a.until(`document.querySelector('.message').innerText.includes('Maya Wallet is back')`)
+    await a.shot('accounts-back')
+    return [dir, a]
+  },
+  async 'change payday and language'() {
+    const dir = folder('normal'), a = await open(dir)
+    await a.click('.tools button', 'Accounts'); await a.until(`document.querySelector('.payday-change')`)
+    await a.click('.payday-change'); await a.until(`document.activeElement.matches('.editor input')`)
+    await a.click('.choices input[value=two_weeks]'); await a.until(`document.querySelector('.editor [role=alert]').innerText.includes('Choose a date')`)
+    await a.click('.editor .main'); await sleep(150)
+    assert.equal(await answer(a), '₱10,518.00', 'nothing saved without a date')
+    await a.click('.choices input[value=monthly]'); await a.until(`document.querySelector('.more input[type=number]')`)
+    await set(a, '.more input[type=number]', '5')
+    await a.until(`document.querySelector('.next').innerText.includes('Tue, Jan 5')`)
+    assert.equal(await a.js(`const b=document.querySelector('.editor .main').getBoundingClientRect();return b.bottom<=document.querySelector('footer').getBoundingClientRect().top`), true, 'the save button is in sight')
+    await a.shot('accounts-payday')
+    await a.click('.editor .main')
+    // Only Meralco falls before Jan 5: 19317 - 750 - 1850, over 5 days.
+    await total(a, '₱16,717.00'); assert.match(await a.text('.perday'), /₱3,343\.40 a day for 5 days/)
+    assert.match(await a.text('.accounts'), /Once a month, on day 5/)
+    await a.key('z', 2); await total(a, '₱10,518.00')
+    assert.match(await a.text('.accounts'), /15th and last day/)
+    await a.click('fieldset input[name=lang]:not(:checked)'); await a.until(`document.querySelector('footer').innerText.includes('Hanggang sweldo')`)
+    await a.close()
+    const b = await open(dir, { lang: 'fil' })
+    assert.equal(await answer(b), '₱10,518.00')
+    return [dir, b]
+  },
   async 'short before payday'() {
     const dir = folder('short'), a = await open(dir)
     assert.equal(await answer(a), '-₱832.00') // 768.00 left with 4,500 rent; rent here is 6,100
@@ -356,6 +424,14 @@ const tests = {
     const { nodes } = await a.send('Accessibility.getFullAXTree')
     const bare = nodes.filter((n) => !n.ignored && ['button', 'textbox', 'combobox'].includes(n.role?.value) && !n.name?.value)
     assert.equal(bare.length, 0, JSON.stringify(bare.map((n) => n.role)))
+    for (const width of [340, 400, 760, 1040]) {
+      await a.send('Emulation.setDeviceMetricsOverride', { width, height: 760, deviceScaleFactor: 1, mobile: false }); await sleep(80)
+      assert.equal(await a.js(`return [...document.querySelectorAll('footer *')].filter(e=>e.getBoundingClientRect().right>innerWidth).length`), 0, `footer spills at ${width}`)
+    }
+    await a.send('Emulation.setDeviceMetricsOverride', { width: 400, height: 760, deviceScaleFactor: 1, mobile: false })
+    const big = folder('normal'), b = await open(big, { zoom: 2 })
+    assert.equal(await b.js(`return document.querySelector('.w-amount').getBoundingClientRect().bottom<=document.querySelector('footer').getBoundingClientRect().top`), true, 'amount box is whole at 200% text')
+    await b.close(); await clean(big)
     const seen = new Set()
     for (let i = 0; i < 22; i++) { seen.add(await a.js(`const e=document.activeElement;return e.getAttribute('aria-label')||e.innerText`)); await a.key('Tab') }
     for (const want of ['Amount', 'What was it for?', 'Account', 'Add', 'Kind of entry', 'Mark paid: Rent', 'Change Rent', 'Check balances']) assert.ok(seen.has(want), `Tab never reached ${want}`)

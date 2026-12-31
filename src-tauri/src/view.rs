@@ -1,6 +1,7 @@
 //! Turns core results into exactly what the page shows. Amounts leave here as
 //! finished text, so the interface never does arithmetic on money.
 
+use crate::commands::Payday;
 use budgetto_core::*;
 use serde::Serialize;
 
@@ -18,6 +19,9 @@ pub struct Ready {
     /// Spendable money right now.
     now: Amount,
     accounts: Vec<AccountView>,
+    /// Every account an entry may use, with those put away.
+    names: Vec<(Id, String)>,
+    schedule: Payday,
     ahead: Vec<AheadRow>,
     left: Amount,
     per_day: Amount,
@@ -184,6 +188,8 @@ pub fn page(store: &Store, today: Date) -> Result<Page> {
         past,
         now: now.into(),
         accounts,
+        names: store.account_names()?,
+        schedule: Payday::of(&store.schedule()?),
         ahead,
         left: left.left.into(),
         per_day: left.per_day.into(),
@@ -191,15 +197,9 @@ pub fn page(store: &Store, today: Date) -> Result<Page> {
         payday: left.payday.to_string(),
         payday_overdue: left.payday_overdue,
         short,
-        can_undo: can_undo(store)?,
+        can_undo: store.can_undo()?,
         last_copy: store.last_backup()?.map(|d| d.to_string()),
     })))
-}
-
-/// Undo stops at the first setup; past that, the page would lose its footing.
-pub fn can_undo(store: &Store) -> Result<bool> {
-    let latest = store.history(500)?.into_iter().find(|a| !a.undone && a.kind != "undo");
-    Ok(latest.is_some_and(|a| a.kind != "set_payday"))
 }
 
 #[derive(Serialize)]
@@ -259,7 +259,7 @@ pub struct Entry {
     to: Option<Id>,
     amount: String,
     fee: String,
-    /// Accounts it uses that the page does not list, such as savings.
+    /// Accounts it uses that the page does not list, such as savings or one put away.
     others: Vec<(Id, String)>,
     /// For unlisted spending: unpaid bills it could have been.
     bills: Vec<(Id, String, String)>,
@@ -269,6 +269,7 @@ pub fn entry(store: &Store, id: Id, today: Date) -> Result<Entry> {
     let e = store.entry(id)?;
     let unlisted = e.kind == RowKind::Unlisted;
     let bills = if unlisted && e.from.is_some() { store.bills()? } else { Vec::new() };
+    let listed: Vec<Id> = store.accounts()?.into_iter().filter(|a| a.spendable).map(|a| a.id).collect();
     Ok(Entry {
         id: e.id,
         kind: match e.kind {
@@ -283,10 +284,9 @@ pub fn entry(store: &Store, id: Id, today: Date) -> Result<Entry> {
         day: e.day.to_string(),
         note: e.note,
         others: store
-            .accounts()?
+            .account_names()?
             .into_iter()
-            .filter(|a| !a.spendable && (e.from == Some(a.id) || e.to == Some(a.id)))
-            .map(|a| (a.id, a.name))
+            .filter(|(id, _)| !listed.contains(id) && (e.from == Some(*id) || e.to == Some(*id)))
             .collect(),
         from: e.from,
         to: e.to,

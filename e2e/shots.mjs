@@ -16,7 +16,15 @@ const backup = async (a) => {
   await a.until(`document.querySelector('.backup')`)
   await a.js('await new Promise((r) => setTimeout(r, 400))')
 }
+const accounts = (what) => async (a) => {
+  await a.click('.tools button:nth-child(2)')
+  await a.until(`document.querySelector('.accounts')`)
+  if (what) await a.click(what)
+  await a.js('await new Promise((r) => setTimeout(r, 300))')
+}
 const states = {
+  'accounts-dark': ['normal', { dark: true }, accounts('.add')], 'accounts-narrow': ['normal', { width: 400 }, accounts('.list .name')], 'accounts-200': ['normal', { zoom: 2 }, accounts()],
+  'accounts-filipino': ['normal', { lang: 'fil', width: 400 }, accounts('.payday-change')], 'accounts-long': ['long', {}, accounts()], 'accounts-huge': ['huge', { width: 400 }, accounts()],
   'backup-dark': ['normal', { dark: true }, backup], 'backup-narrow': ['normal', { width: 400 }, backup], 'backup-200': ['normal', { zoom: 2 }, backup], 'backup-filipino': ['normal', { lang: 'fil' }, backup],
   'edit-dark': ['normal', { dark: true }, line('Tricycle')], 'edit-narrow': ['normal', { width: 400 }, line('Sweldo')], 'edit-200': ['normal', { zoom: 2 }, line('Sweldo')],
   'edit-long': ['long', {}, line('Association')], 'edit-filipino': ['normal', { lang: 'fil' }, line('Gastos na di')], 'edit-bill-narrow': ['normal', { width: 400, dark: true }, line('Meralco')],

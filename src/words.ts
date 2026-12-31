@@ -41,6 +41,15 @@ const en = {
     total: 'Money in it', replace: 'This replaces everything on the page now. You can undo it.', replaceBroken: 'Your page will show these records again.',
     use: 'Bring this back', restored: 'Copy brought back.', putBack: 'Everything is back as it was.',
   },
+  accounts: {
+    open: 'Accounts', title: 'Your accounts', total: 'You have now', checked: (d: string) => `Checked ${d}`,
+    add: 'Add an account', name: 'Name', type: 'Type', now: 'In it now', save: 'Add account', rename: 'Save name', remove: 'Remove', close: 'Close',
+    kinds: { bank: 'Bank', ewallet: 'E-wallet', cash: 'Cash' }, hint: 'Leave out savings you don’t want to spend.',
+    added: 'Account added.', renamed: 'Name changed.', removed: 'Account removed. Its old entries stay on the page.',
+    back: (n: string) => `${n} is back on your accounts, because this leaves money in it.`,
+    payday: 'Payday', monthly: (d: number) => `Once a month, on day ${d}`, change: 'Change payday', savePayday: 'Save payday', paydaySaved: 'Payday changed.',
+    paidToday: 'I already recorded today’s salary', language: 'Language',
+  },
   edit: {
     open: (n: string) => `Change ${n}`, save: 'Save change', remove: 'Delete', changed: 'Changed.', removed: 'Deleted.', listed: 'Listed.',
     held: 'Saved. Your balance check still holds, so “unlisted” took up the difference.',
@@ -67,6 +76,9 @@ const en = {
     bad_amount: 'Type an amount like 1234.50', not_positive: 'Type an amount above zero', too_large: 'That amount is too large',
     bad_date: 'Choose a date', day_outside: 'Choose a date from your first day here up to today', empty_name: 'Give the bill a name', already_paid: 'That bill is already paid', nothing_to_undo: 'Nothing to undo',
     same_account: 'Choose two different accounts', name_taken: 'Two accounts have the same name', newer_version: 'These records were saved by a newer version of the app. Update the app to open them.',
+    account_name: 'Give the account a name', last_account: 'You need at least one account. Add another first.',
+    account_not_empty: 'There is still money in it. Move or spend that first, or check its balance.',
+    removed_account: 'That entry belongs to an account you removed, and another account has its name now. Rename that one first.',
     not_a_copy: 'That file is not a copy made by this app. Nothing was changed.', damaged_copy: 'That copy is damaged and cannot be used. Nothing was changed.',
     copy_storage: 'That did not work. Check that the drive is connected and has space, then try again.',
     damaged: 'The records file is damaged. It has not been changed.',
@@ -113,6 +125,15 @@ const fil: typeof en = {
     total: 'Perang laman', replace: 'Papalitan nito ang lahat ng nasa pahina ngayon. Puwede itong ibalik.', replaceBroken: 'Makikita ulit sa pahina ang mga talang ito.',
     use: 'Ibalik ito', restored: 'Naibalik ang kopya.', putBack: 'Naibalik ang lahat sa dati.',
   },
+  accounts: {
+    open: 'Mga account', title: 'Mga account mo', total: 'Hawak mo ngayon', checked: (d) => `Tiningnan ${d}`,
+    add: 'Magdagdag ng account', name: 'Pangalan', type: 'Uri', now: 'Laman ngayon', save: 'Idagdag', rename: 'I-save ang pangalan', remove: 'Alisin', close: 'Isara',
+    kinds: { bank: 'Bangko', ewallet: 'E-wallet', cash: 'Cash' }, hint: 'Huwag isama ang ipon na ayaw mong gastusin.',
+    added: 'Naidagdag ang account.', renamed: 'Napalitan ang pangalan.', removed: 'Naalis ang account. Nasa pahina pa rin ang mga dati nitong tala.',
+    back: (n) => `Bumalik ang ${n} sa mga account mo, dahil may natirang pera rito.`,
+    payday: 'Sweldo', monthly: (d) => `Minsan sa isang buwan, tuwing ika-${d}`, change: 'Palitan ang araw ng sweldo', savePayday: 'I-save', paydaySaved: 'Napalitan ang araw ng sweldo.',
+    paidToday: 'Naitala ko na ang sweldo ngayong araw', language: 'Wika',
+  },
   edit: {
     open: (n) => `Baguhin ang ${n}`, save: 'I-save', remove: 'Burahin', changed: 'Nabago.', removed: 'Nabura.', listed: 'Nailista.',
     held: 'Naitala. Tama pa rin ang tiningnan mong balanse, kaya sa “di nailista” napunta ang diperensiya.',
@@ -139,6 +160,9 @@ const fil: typeof en = {
     bad_amount: 'Mag-type ng halaga, gaya ng 1234.50', not_positive: 'Dapat higit sa zero ang halaga', too_large: 'Masyadong malaki ang halaga',
     bad_date: 'Pumili ng petsa', day_outside: 'Pumili ng petsa mula sa unang araw mo rito hanggang ngayon', empty_name: 'Lagyan ng pangalan ang bayarin', already_paid: 'Bayad na ang bayaring iyan', nothing_to_undo: 'Walang maibabalik',
     same_account: 'Pumili ng dalawang magkaibang account', name_taken: 'May dalawang account na magkapareho ang pangalan', newer_version: 'Mas bagong bersyon ng app ang nag-save nito. I-update ang app para mabuksan.',
+    account_name: 'Lagyan ng pangalan ang account', last_account: 'Kailangan ng kahit isang account. Magdagdag muna ng iba.',
+    account_not_empty: 'May pera pa rito. Ilipat o gastusin muna, o itugma ang balanse nito.',
+    removed_account: 'Sa inalis mong account ang talang iyan, at may ibang account nang gumagamit ng pangalan nito. Palitan muna ang pangalang iyon.',
     not_a_copy: 'Hindi kopya mula sa app na ito ang file. Walang nabago.', damaged_copy: 'Sira ang kopyang iyan at hindi magagamit. Walang nabago.',
     copy_storage: 'Hindi nagawa. Tingnan kung nakakabit ang drive at may espasyo pa, saka subukan ulit.',
     damaged: 'Sira ang file ng mga tala. Walang binago rito.',
@@ -177,7 +201,6 @@ export function daysBetween(a: string, b: string): number {
   return Math.round((n(b) - n(a)) / 86_400_000)
 }
 /** Today on this computer's own calendar, not in UTC. */
-export function today(): string {
-  const n = new Date()
+export function today(n = new Date()): string {
   return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`
 }

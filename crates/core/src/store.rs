@@ -211,10 +211,12 @@ fn add_line(tx: &Transaction, entry: Id, account: Id, amount: Centavos) -> Resul
 }
 
 /// Checks the input and writes its lines (and fee) for an entry that already exists.
-fn write_lines(tx: &Transaction, id: Id, input: &EntryInput) -> Result<()> {
+/// `was` lists accounts the entry already used, which may since have been put away.
+fn write_lines(tx: &Transaction, id: Id, input: &EntryInput, was: &[Id]) -> Result<()> {
+    let usable = |account| if was.contains(&account) { Ok(()) } else { active_kind(tx, account).map(drop) };
     match input {
         EntryInput::Expense(s) | EntryInput::Income(s) => {
-            active_kind(tx, s.account)?;
+            usable(s.account)?;
             let amount = s.amount.positive()?;
             let out = matches!(input, EntryInput::Expense(_));
             add_line(tx, id, s.account, if out { -amount } else { amount })
@@ -223,8 +225,8 @@ fn write_lines(tx: &Transaction, id: Id, input: &EntryInput) -> Result<()> {
             if t.from == t.to {
                 return Err(Error::SameAccount);
             }
-            active_kind(tx, t.from)?;
-            active_kind(tx, t.to)?;
+            usable(t.from)?;
+            usable(t.to)?;
             let amount = t.amount.positive()?;
             add_line(tx, id, t.from, -amount)?;
             add_line(tx, id, t.to, amount)?;
@@ -239,13 +241,34 @@ fn write_lines(tx: &Transaction, id: Id, input: &EntryInput) -> Result<()> {
 }
 
 pub(crate) fn insert_input(tx: &Transaction, input: &EntryInput) -> Result<Id> {
+    insert_input_in(tx, input, &[])
+}
+
+fn insert_input_in(tx: &Transaction, input: &EntryInput, was: &[Id]) -> Result<Id> {
     let id = match input {
         EntryInput::Expense(s) => add_entry(tx, "expense", s.day, &s.note, s.category.as_deref(), s.before_check)?,
         EntryInput::Income(s) => add_entry(tx, "income", s.day, &s.note, s.category.as_deref(), s.before_check)?,
         EntryInput::Transfer(t) => add_entry(tx, "transfer", t.day, &t.note, None, t.before_check)?,
     };
-    write_lines(tx, id, input)?;
+    write_lines(tx, id, input, was)?;
     Ok(id)
+}
+
+/// Money must never sit in an account nobody can see, so a removed account comes
+/// back when a change to its old entries leaves something in it.
+fn reopen_accounts(tx: &Transaction) -> Result<()> {
+    let hidden: Vec<(Id, String)> = tx
+        .prepare_cached(
+            "SELECT id, name FROM account a WHERE archived = 1
+             AND (SELECT coalesce(sum(centavos), 0) FROM line WHERE account_id = a.id) <> 0",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, name) in hidden {
+        free_account_name(tx, &name, id).map_err(|_| Error::RemovedAccount)?;
+        tx.execute("UPDATE account SET archived = 0 WHERE id = ?", [id])?;
+    }
+    Ok(())
 }
 
 /// Makes every balance check hold: the balance at that moment is what the person
@@ -457,6 +480,7 @@ impl Store {
         tx.execute("INSERT INTO action (kind) VALUES (?)", [kind])?;
         let out = work(&tx)?;
         settle_checks(&tx)?;
+        reopen_accounts(&tx)?;
         tx.commit()?;
         Ok(out)
     }
@@ -505,6 +529,10 @@ impl Store {
     pub fn archive_account(&mut self, id: Id) -> Result<()> {
         self.act("archive_account", |tx| {
             active_kind(tx, id)?;
+            let others = "SELECT 1 FROM account WHERE spendable AND archived = 0 AND id <> ?";
+            if !tx.prepare(others)?.exists([id])? {
+                return Err(Error::LastAccount);
+            }
             if balance(tx, id)? != Centavos::ZERO {
                 return Err(Error::AccountNotEmpty);
             }
@@ -514,6 +542,15 @@ impl Store {
 
     pub fn accounts(&self) -> Result<Vec<Account>> {
         read_accounts(&self.conn)
+    }
+
+    /// Names of all accounts, with those put away, because old entries still use them.
+    pub fn account_names(&self) -> Result<Vec<(Id, String)>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT id, name FROM account ORDER BY id")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     // ---- Entries
@@ -580,8 +617,8 @@ impl Store {
                     let amount = tx.query_row("SELECT centavos FROM bill WHERE id = ?", [b], |r| r.get(0))?;
                     pay_bill_in(tx, b, from, amount, e.day, true)
                 }
-                (Some(from), _, None) => insert_input(tx, &EntryInput::Expense(simple(from))),
-                (None, Some(to), None) => insert_input(tx, &EntryInput::Income(simple(to))),
+                (Some(from), _, None) => insert_input_in(tx, &EntryInput::Expense(simple(from)), &[from]),
+                (None, Some(to), None) => insert_input_in(tx, &EntryInput::Income(simple(to)), &[to]),
                 _ => Err(Error::NotFound),
             }
         })
@@ -608,13 +645,17 @@ impl Store {
                 }
                 EntryInput::Transfer(t) => (t.day, &t.note, None, t.before_check),
             };
+            let was: Vec<Id> = tx
+                .prepare("SELECT account_id FROM line WHERE entry_id = ?")?
+                .query_map([id], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
             tx.execute("DELETE FROM entry WHERE fee_of = ?", [id])?;
             tx.execute("DELETE FROM line WHERE entry_id = ?", [id])?;
             tx.execute(
                 "UPDATE entry SET day = ?, note = ?, category = ?, before_check = ? WHERE id = ?",
                 params![day, note.trim(), category, before, id],
             )?;
-            write_lines(tx, id, input)
+            write_lines(tx, id, input, &was)
         })
     }
 
@@ -877,6 +918,20 @@ impl Store {
         }
         tx.commit()?;
         Ok(kind)
+    }
+
+    /// Whether there is something to take back. The first setup stays: without a
+    /// payday there is no page to go back to.
+    pub fn can_undo(&self) -> Result<bool> {
+        let open = "undoes IS NULL AND NOT EXISTS (SELECT 1 FROM action u WHERE u.undoes = a.id)";
+        let latest: Option<(Id, String)> = self
+            .conn
+            .prepare_cached(&format!("SELECT id, kind FROM action a WHERE {open} ORDER BY id DESC LIMIT 1"))?
+            .query_row([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        let Some((id, kind)) = latest else { return Ok(false) };
+        let earlier = format!("SELECT 1 FROM action a WHERE {open} AND kind = 'set_payday' AND id < ?");
+        Ok(kind != "set_payday" || self.conn.prepare_cached(&earlier)?.exists([id])?)
     }
 
     pub fn history(&self, limit: u32) -> Result<Vec<Action>> {
