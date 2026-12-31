@@ -1,0 +1,100 @@
+@import '@fontsource/ibm-plex-sans/400.css';
+@import '@fontsource/ibm-plex-sans/600.css';
+@import '@fontsource/ibm-plex-sans-condensed/400.css';
+@import '@fontsource/ibm-plex-sans-condensed/600.css';
+@import './tokens.css';
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+#app {
+  container: app / inline-size;
+}
+body {
+  scrollbar-color: var(--rule-field) transparent;
+  background: var(--paper);
+  color: var(--ink);
+  font: var(--regular) var(--text) / 1.35 var(--font);
+  overflow: hidden;
+  user-select: none;
+}
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+  margin: 0;
+}
+:focus-visible {
+  outline: var(--line-ink) solid var(--accent);
+  outline-offset: 1px;
+}
+.money {
+  font-variant-numeric: tabular-nums lining-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+.short {
+  color: var(--short);
+}
+.field {
+  height: var(--control);
+  width: 100%;
+  min-width: 0;
+  padding: 0 var(--s2);
+  background: var(--paper-lit);
+  border: var(--line) solid var(--rule-field);
+  border-radius: var(--corner);
+  user-select: text;
+}
+.field::placeholder {
+  color: var(--ink-soft);
+  opacity: 1;
+}
+.field[aria-invalid='true'] {
+  border: var(--line-ink) solid var(--ink);
+}
+.main {
+  height: var(--control);
+  padding: 0 var(--s4);
+  background: var(--accent);
+  color: var(--on-accent);
+  border: 0;
+  border-radius: var(--corner);
+  font-weight: var(--strong);
+  cursor: pointer;
+  transition: background var(--quick) var(--ease);
+}
+.main:hover {
+  background: var(--accent-press);
+}
+.quiet {
+  min-height: 2rem;
+  padding: 0 var(--s2);
+  background: transparent;
+  border: var(--line) solid transparent;
+  border-radius: var(--corner);
+  text-decoration: underline;
+  text-decoration-color: var(--rule-field);
+  text-underline-offset: 0.2em;
+  cursor: pointer;
+}
+.quiet:hover {
+  background: var(--paper-press);
+}
+.said {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
