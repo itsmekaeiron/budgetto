@@ -1,0 +1,15 @@
+/target/
+node_modules/
+dist/
+
+# Never commit real money data
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.pdf
+
+.env
+.env.*
+.DS_Store
+Thumbs.db
