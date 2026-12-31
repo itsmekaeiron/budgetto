@@ -143,7 +143,6 @@ input[type='radio'],
 input[type='checkbox'] {
   width: 1.125rem;
   height: 1.125rem;
-  accent-color: var(--accent);
 }
 .more {
   display: grid;

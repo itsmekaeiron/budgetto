@@ -24,8 +24,16 @@ fn code(e: Error) -> &'static str {
 
 type Answer<T> = std::result::Result<T, &'static str>;
 
-/// Opens the data file on first use, does the work, and returns the fresh page.
+/// Does the work and returns the fresh page.
 fn with(data: &State<Data>, today: &str, work: impl FnOnce(&mut Store, Date) -> Result<()>) -> Answer<Page> {
+    using(data, today, |store, today| {
+        work(store, today)?;
+        view::page(store, today)
+    })
+}
+
+/// Opens the data file on first use.
+fn using<T>(data: &State<Data>, today: &str, work: impl FnOnce(&mut Store, Date) -> Result<T>) -> Answer<T> {
     let run = || {
         let today = Date::parse(today)?;
         let mut slot = data.store.lock().unwrap_or_else(|p| p.into_inner());
@@ -35,9 +43,7 @@ fn with(data: &State<Data>, today: &str, work: impl FnOnce(&mut Store, Date) -> 
             }
             *slot = Some(Store::open(&data.path)?);
         }
-        let store = slot.as_mut().expect("opened above");
-        work(store, today)?;
-        view::page(store, today)
+        work(slot.as_mut().expect("opened above"), today)
     };
     run().map_err(code)
 }
@@ -165,6 +171,40 @@ pub fn pay_bill(data: State<Data>, today: &str, bill: Id, account: Id) -> Answer
 #[tauri::command]
 pub fn undo(data: State<Data>, today: &str) -> Answer<Page> {
     with(&data, today, |s, _| if view::can_undo(s)? { s.undo().map(drop) } else { Err(Error::NothingToUndo) })
+}
+
+/// One account in a balance check, as typed.
+#[derive(Deserialize)]
+pub struct Typed {
+    account: Id,
+    actual: String,
+    paid: Vec<Id>,
+    salary: bool,
+    moved: Option<Id>,
+}
+
+impl Typed {
+    fn read(self) -> Result<Real> {
+        let actual = Centavos::parse(&self.actual)?;
+        Ok(Real { account: self.account, actual, paid: self.paid, salary: self.salary, moved: self.moved })
+    }
+}
+
+/// What a balance check would save. Amounts that cannot be read yet are left out.
+#[tauri::command]
+pub fn look_into(data: State<Data>, today: &str, reals: Vec<Typed>) -> Answer<Vec<view::Finding>> {
+    using(&data, today, |s, day| {
+        let read: Vec<Real> = reals.into_iter().filter_map(|t| t.read().ok()).collect();
+        view::findings(s, s.look_into(&read, day)?)
+    })
+}
+
+#[tauri::command]
+pub fn check_balances(data: State<Data>, today: &str, reals: Vec<Typed>) -> Answer<Page> {
+    with(&data, today, |s, day| {
+        let read = reals.into_iter().map(Typed::read).collect::<Result<Vec<_>>>()?;
+        s.check_balances(&read, day)
+    })
 }
 
 /// What was being typed when the app last closed. Kept in a small file beside the

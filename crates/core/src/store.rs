@@ -152,7 +152,7 @@ fn kind_text(k: AccountKind) -> &'static str {
 }
 
 /// Kind of an account that is still in use.
-fn active_kind(tx: &Connection, id: Id) -> Result<AccountKind> {
+pub(crate) fn active_kind(tx: &Connection, id: Id) -> Result<AccountKind> {
     let k: String = tx.query_row("SELECT kind FROM account WHERE id = ? AND archived = 0", [id], |r| r.get(0))?;
     Ok(kind_from(&k))
 }
@@ -222,7 +222,7 @@ fn write_lines(tx: &Transaction, id: Id, input: &EntryInput) -> Result<()> {
     }
 }
 
-fn insert_input(tx: &Transaction, input: &EntryInput) -> Result<Id> {
+pub(crate) fn insert_input(tx: &Transaction, input: &EntryInput) -> Result<Id> {
     let id = match input {
         EntryInput::Expense(s) => add_entry(tx, "expense", s.day, &s.note, s.category.as_deref(), s.before_check)?,
         EntryInput::Income(s) => add_entry(tx, "income", s.day, &s.note, s.category.as_deref(), s.before_check)?,
@@ -344,6 +344,74 @@ fn bill_from(r: &Row) -> rusqlite::Result<Bill> {
 }
 const BILL: &str = "SELECT id, name, centavos, due, card_id, paid_entry_id FROM bill";
 
+pub(crate) fn check_in(tx: &Transaction, account: Id, actual: Centavos, day: Date) -> Result<Id> {
+    active_kind(tx, account)?;
+    tx.execute(
+        "INSERT INTO balance_check (account_id, day, actual, after_entry_id)
+         VALUES (?,?,?, coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'entry'), 0))",
+        params![account, day, actual],
+    )?;
+    Ok(tx.last_insert_rowid())
+}
+
+pub(crate) fn salary_in(tx: &Transaction, s: &Simple) -> Result<Id> {
+    if active_kind(tx, s.account)? == AccountKind::Card {
+        return Err(Error::WrongAccountKind);
+    }
+    let (schedule, awaiting) = read_schedule(tx)?;
+    let id = add_entry(tx, "salary", s.day, &s.note, None, s.before_check)?;
+    add_line(tx, id, s.account, s.amount.positive()?)?;
+    tx.execute("UPDATE entry SET for_payday = ? WHERE id = ?", params![awaiting, id])?;
+    let mut next = schedule.scheduled_after(awaiting);
+    while schedule.actual(next) <= s.day {
+        next = schedule.scheduled_after(next);
+    }
+    tx.execute("UPDATE schedule SET awaiting = ?", [next])?;
+    Ok(id)
+}
+
+pub(crate) fn pay_bill_in(
+    tx: &Transaction,
+    bill: Id,
+    account: Id,
+    amount: Centavos,
+    day: Date,
+    before_check: bool,
+) -> Result<Id> {
+    let b = tx.query_row(&format!("{BILL} WHERE id = ?"), [bill], bill_from)?;
+    if b.paid_by.is_some() {
+        return Err(Error::AlreadyPaid);
+    }
+    let input = match b.card {
+        Some(card) => {
+            if active_kind(tx, account)? == AccountKind::Card {
+                return Err(Error::WrongAccountKind);
+            }
+            EntryInput::Transfer(Transfer {
+                from: account,
+                to: card,
+                amount,
+                fee: Centavos::ZERO,
+                day,
+                note: b.name,
+                before_check,
+            })
+        }
+        None => EntryInput::Expense(Simple {
+            account,
+            amount,
+            day,
+            note: b.name,
+            category: Some("bills".into()),
+            before_check,
+        }),
+    };
+    let entry = insert_input(tx, &input)?;
+    tx.execute("UPDATE bill SET paid_entry_id = ? WHERE id = ?", [entry, bill])?;
+    tx.execute("DELETE FROM set_aside WHERE bill_id = ?", [bill])?;
+    Ok(entry)
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Store> {
         Ok(Store { conn: db::open(path, db::STEPS)?, path: path.to_path_buf() })
@@ -351,7 +419,7 @@ impl Store {
 
     /// Runs one thing the person did: all of it is saved, or none of it, and it
     /// is one step to undo.
-    fn act<T>(&mut self, kind: &str, work: impl FnOnce(&Transaction) -> Result<T>) -> Result<T> {
+    pub(crate) fn act<T>(&mut self, kind: &str, work: impl FnOnce(&Transaction) -> Result<T>) -> Result<T> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("INSERT INTO action (kind) VALUES (?)", [kind])?;
         let out = work(&tx)?;
@@ -527,21 +595,7 @@ impl Store {
 
     /// Records salary that has arrived and moves on to the next payday.
     pub fn receive_salary(&mut self, s: &Simple) -> Result<Id> {
-        self.act("salary", |tx| {
-            if active_kind(tx, s.account)? == AccountKind::Card {
-                return Err(Error::WrongAccountKind);
-            }
-            let (schedule, awaiting) = read_schedule(tx)?;
-            let id = add_entry(tx, "salary", s.day, &s.note, None, s.before_check)?;
-            add_line(tx, id, s.account, s.amount.positive()?)?;
-            tx.execute("UPDATE entry SET for_payday = ? WHERE id = ?", params![awaiting, id])?;
-            let mut next = schedule.scheduled_after(awaiting);
-            while schedule.actual(next) <= s.day {
-                next = schedule.scheduled_after(next);
-            }
-            tx.execute("UPDATE schedule SET awaiting = ?", [next])?;
-            Ok(id)
-        })
+        self.act("salary", |tx| salary_in(tx, s))
     }
 
     // ---- Bills and money set aside
@@ -580,40 +634,7 @@ impl Store {
     /// Pays a bill. A card bill becomes a transfer to the card; anything else is
     /// an expense. Money set aside for the bill is released with it.
     pub fn pay_bill(&mut self, bill: Id, account: Id, amount: Centavos, day: Date, before_check: bool) -> Result<Id> {
-        self.act("pay_bill", |tx| {
-            let b = tx.query_row(&format!("{BILL} WHERE id = ?"), [bill], bill_from)?;
-            if b.paid_by.is_some() {
-                return Err(Error::AlreadyPaid);
-            }
-            let input = match b.card {
-                Some(card) => {
-                    if active_kind(tx, account)? == AccountKind::Card {
-                        return Err(Error::WrongAccountKind);
-                    }
-                    EntryInput::Transfer(Transfer {
-                        from: account,
-                        to: card,
-                        amount,
-                        fee: Centavos::ZERO,
-                        day,
-                        note: b.name,
-                        before_check,
-                    })
-                }
-                None => EntryInput::Expense(Simple {
-                    account,
-                    amount,
-                    day,
-                    note: b.name,
-                    category: Some("bills".into()),
-                    before_check,
-                }),
-            };
-            let entry = insert_input(tx, &input)?;
-            tx.execute("UPDATE bill SET paid_entry_id = ? WHERE id = ?", [entry, bill])?;
-            tx.execute("DELETE FROM set_aside WHERE bill_id = ?", [bill])?;
-            Ok(entry)
-        })
+        self.act("pay_bill", |tx| pay_bill_in(tx, bill, account, amount, day, before_check))
     }
 
     pub fn set_aside(&mut self, name: &str, amount: Centavos, bill: Option<Id>) -> Result<Id> {
@@ -683,16 +704,8 @@ impl Store {
             );
         }
         if difference != Centavos::ZERO {
-            let others: Vec<Id> = self
-                .conn
-                .prepare(
-                    "SELECT DISTINCT l.account_id FROM entry e JOIN line l ON l.entry_id = e.id
-                     JOIN account a ON a.id = l.account_id
-                     WHERE e.kind = 'unlisted' AND l.centavos = ? AND l.account_id <> ? AND a.archived = 0",
-                )?
-                .query_map(params![-difference, account], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
-            maybe.extend(others.into_iter().map(|account| Maybe::TransferWith { account }));
+            let others = self.opposite_unlisted(account, difference, day)?;
+            maybe.extend(others.into_iter().map(|(account, _)| Maybe::TransferWith { account }));
         }
         if difference.0 > 0 && kind != AccountKind::Card {
             // Employers sometimes pay a few days early.
@@ -703,19 +716,29 @@ impl Store {
         Ok(Gap { expected, actual, difference, maybe })
     }
 
+    /// Other accounts with exactly the opposite unlisted amount in the past month,
+    /// and its day. Skips days this account was already checked on or after, since
+    /// that check would have seen the money move.
+    pub(crate) fn opposite_unlisted(&self, account: Id, difference: Centavos, day: Date) -> Result<Vec<(Id, Date)>> {
+        Ok(self
+            .conn
+            .prepare(
+                "SELECT l.account_id, max(e.day) FROM entry e JOIN line l ON l.entry_id = e.id
+                 JOIN account a ON a.id = l.account_id
+                 WHERE e.kind = 'unlisted' AND l.centavos = ?1 AND l.account_id <> ?2 AND a.archived = 0
+                 AND e.day BETWEEN ?3 AND ?4
+                 AND e.day > coalesce((SELECT max(day) FROM balance_check WHERE account_id = ?2), '')
+                 GROUP BY l.account_id",
+            )?
+            .query_map(params![-difference, account, day.plus_days(-31), day], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Saves a balance check. Any gap becomes one "unlisted" entry, which shrinks
     /// by itself if the missing entries are added later.
     pub fn check_balance(&mut self, account: Id, actual: Centavos, day: Date) -> Result<Id> {
         let actual = actual.in_range()?;
-        self.act("check_balance", |tx| {
-            active_kind(tx, account)?;
-            tx.execute(
-                "INSERT INTO balance_check (account_id, day, actual, after_entry_id)
-                 VALUES (?,?,?, coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'entry'), 0))",
-                params![account, day, actual],
-            )?;
-            Ok(tx.last_insert_rowid())
-        })
+        self.act("check_balance", |tx| check_in(tx, account, actual, day))
     }
 
     // ---- Undo and history

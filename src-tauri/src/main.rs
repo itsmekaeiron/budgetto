@@ -41,6 +41,8 @@ fn main() {
             commands::salary,
             commands::pay_bill,
             commands::undo,
+            commands::look_into,
+            commands::check_balances,
             commands::draft,
             commands::keep_draft,
         ])
