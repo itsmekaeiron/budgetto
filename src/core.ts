@@ -20,8 +20,12 @@ export interface Ready {
   past: PastRow[]; now: Amount; accounts: AccountView[]; ahead: AheadRow[]
   left: Amount; per_day: Amount; days: number; payday: string; payday_overdue: boolean
   short: { day: string; name: string | null; by: string } | null
-  date_warning: boolean; can_undo: boolean
+  date_warning: boolean; can_undo: boolean; last_copy: string | null
 }
+export interface Copy {
+  name: string; kind: 'daily' | 'before_restore' | 'before_update' | 'own'; day: string | null; entries: number; last_entry: string | null; total: Amount
+}
+export interface Restored { page: Page; before: string | null }
 export interface Entry {
   id: number; kind: PastRow['kind']; day: string; note: string; from: number | null; to: number | null; amount: string; fee: string
   others: [number, string][]; bills: [number, string, string][]

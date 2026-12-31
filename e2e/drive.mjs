@@ -21,10 +21,10 @@ export function folder(kind) {
   return dir
 }
 
-export async function open(dir, { date = '2026-12-31T10:00:00', dark = false, width = 1040, height = 760, zoom = 1, lang = 'en', zone } = {}) {
+export async function open(dir, { date = '2026-12-31T10:00:00', dark = false, width = 1040, height = 760, zoom = 1, lang = 'en', zone, pick } = {}) {
   const p = ++port
   const app = spawn(process.env.APP_EXE ?? exe('app'), [], {
-    env: { ...process.env, BUDGETTO_DATA: join(dir, 'data'), WEBVIEW2_USER_DATA_FOLDER: join(dir, 'web'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${p}` },
+    env: { ...process.env, BUDGETTO_DATA: join(dir, 'data'), ...(pick && { BUDGETTO_PICK: pick }), WEBVIEW2_USER_DATA_FOLDER: join(dir, 'web'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${p}` },
   })
   let target
   for (let i = 0; i < 200 && !target; i++) {

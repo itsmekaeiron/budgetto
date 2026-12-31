@@ -11,7 +11,13 @@ const line = (name) => async (a) => {
   await a.until(`document.querySelector('.editor')`)
   await a.js('await new Promise((r) => setTimeout(r, 150))')
 }
+const backup = async (a) => {
+  await a.click('.tools button:last-child')
+  await a.until(`document.querySelector('.backup')`)
+  await a.js('await new Promise((r) => setTimeout(r, 400))')
+}
 const states = {
+  'backup-dark': ['normal', { dark: true }, backup], 'backup-narrow': ['normal', { width: 400 }, backup], 'backup-200': ['normal', { zoom: 2 }, backup], 'backup-filipino': ['normal', { lang: 'fil' }, backup],
   'edit-dark': ['normal', { dark: true }, line('Tricycle')], 'edit-narrow': ['normal', { width: 400 }, line('Sweldo')], 'edit-200': ['normal', { zoom: 2 }, line('Sweldo')],
   'edit-long': ['long', {}, line('Association')], 'edit-filipino': ['normal', { lang: 'fil' }, line('Gastos na di')], 'edit-bill-narrow': ['normal', { width: 400, dark: true }, line('Meralco')],
   'check-dark': ['normal', { dark: true }, check], 'check-narrow': ['normal', { width: 400 }, check], 'check-200': ['normal', { zoom: 2 }, check],

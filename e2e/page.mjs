@@ -1,5 +1,9 @@
 // Uses the real window with real key presses. Every expected amount is worked out by hand here.
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { existsSync, readdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { open, folder, clean, sleep } from './drive.mjs'
 
 const set = (a, q, value) => a.js(`const e=document.querySelector(${JSON.stringify(q)});if(!e)throw Error('no ${q}');e.value=${JSON.stringify(value)};e.dispatchEvent(new Event(e.tagName==='SELECT'?'change':'input'))`)
@@ -240,6 +244,87 @@ const tests = {
     await a.key('z', 2); await total(a, '₱10,268.00')
     await openLine(a, 'Rent'); await a.key('Escape'); await a.until(`document.activeElement.innerText==='Rent'`)
     return [dir, a]
+  },
+  async 'save a copy, bring it back, undo that'() {
+    const dir = folder('normal'), file = join(dir, 'my copy ñ.db'), a = await open(dir, { pick: file })
+    assert.match(await a.text('.tools'), /Backup: none yet/)
+    await a.click('.tools button', 'Backup'); await a.until(`document.querySelector('.copies button')`)
+    await a.shot('backup')
+    await a.click('.backup .main')
+    await a.until(`document.querySelector('.message').innerText.includes('saved and checked')`)
+    assert.ok(existsSync(file))
+    assert.match(await a.text('.tools'), /Backup$/)
+    await a.type('518'); await a.key('Enter'); await total(a, '₱10,000.00')
+    await a.click('.tools button', 'Backup'); await a.until(`document.querySelector('.backup')`)
+    await a.click('.backup .quiet', 'Choose a file'); await a.until(`document.querySelector('dl')`)
+    assert.match(await a.text('dl'), /\d+ entries, the last on Dec 31, 2026/)
+    assert.match(await a.text('dl'), /₱19,317\.00/)
+    await a.shot('backup-look')
+    await a.key('Enter')
+    await total(a, '₱10,518.00')
+    assert.match(await a.text('.tools'), /Backup$/)
+    await a.shot('backup-restored')
+    await a.key('z', 2)
+    await total(a, '₱10,000.00')
+    assert.match(await a.text('.message'), /back as it was/)
+    await a.key('z', 2); await total(a, '₱10,518.00') // and ordinary undo works again
+    return [dir, a]
+  },
+  async 'the real Windows file dialog'() {
+    const dir = folder('normal'), file = join(dir, 'kopya ñ.db'), a = await open(dir)
+    const answerDialog = async (path = '') => (await promisify(execFile)('pwsh', ['-NoProfile', '-File', join(import.meta.dirname, 'dialog.ps1'), '-App', String(a.app.pid), '-Path', path])).stdout.trim()
+    await a.click('.tools button', 'Backup'); await a.until(`document.querySelector('.backup .main')`)
+    await a.click('.backup .main')
+    const offered = await answerDialog()
+    assert.match(offered, /2026-12-31/)
+    await sleep(200)
+    assert.equal(await a.text('.backup [role=alert]'), '', 'changing your mind is not an error')
+    await a.click('.backup .main'); await answerDialog(file)
+    await a.until(`document.querySelector('.message').innerText.includes('saved and checked')`)
+    assert.ok(existsSync(file))
+    await a.click('.tools button', 'Backup'); await a.until(`document.querySelector('.backup')`)
+    await a.click('.backup .quiet', 'Choose a file'); await answerDialog(file)
+    await a.until(`document.querySelector('dl')`)
+    await a.key('Enter'); await total(a, '₱10,518.00')
+    return [dir, a]
+  },
+  async 'damaged records are recovered from the daily copy'() {
+    const dir = folder('normal'), a = await open(dir)
+    const kept = join(dir, 'data', 'backups')
+    for (let i = 0; i < 50 && !(existsSync(kept) && readdirSync(kept).includes('daily-2026-12-31.db')); i++) await sleep(100)
+    await a.close()
+    writeFileSync(join(dir, 'data', 'data.db'), 'scrambled '.repeat(5000))
+    const b = await open(dir)
+    assert.match(await b.text('h1'), /did not open/)
+    await b.until(`document.querySelector('.copies button')`)
+    await b.shot('damaged-copies')
+    await b.click('.copies button'); await b.until(`document.querySelector('dl')`)
+    await b.key('Enter'); await total(b, '₱10,518.00')
+    await b.until(`document.querySelector('.write')`)
+    await b.js(`document.querySelector('.write .w-amount').focus()`); await b.type('18')
+    await b.key('Enter'); await total(b, '₱10,500.00')
+    await b.close()
+    const c = await open(dir)
+    assert.equal(await answer(c), '₱10,500.00')
+    assert.ok(readdirSync(kept).some((f) => f.startsWith('damaged')), 'the damaged file is kept')
+    return [dir, c]
+  },
+  async 'a new computer: wrong file, then the right one'() {
+    const old = folder('normal'), dir = folder(), bad = join(dir, 'photo.db')
+    writeFileSync(bad, 'just a picture '.repeat(300))
+    const a = await open(dir, { pick: bad })
+    await a.click('.find'); await a.until(`document.querySelector('.backup')`)
+    await a.until(`document.querySelector('.backup').innerText.includes('no copies')`)
+    await a.click('.backup .quiet', 'Choose a file')
+    await a.until(`document.querySelector('.backup [role=alert]').innerText.includes('not a copy')`)
+    await a.shot('backup-first')
+    await a.key('Escape'); await a.until(`document.querySelector('.start')`); await a.close()
+    const b = await open(dir, { pick: join(old, 'data', 'data.db') })
+    await b.click('.find'); await b.until(`document.querySelector('.backup')`)
+    await b.click('.backup .quiet', 'Choose a file'); await b.until(`document.querySelector('dl')`)
+    await b.key('Enter'); await total(b, '₱10,518.00')
+    await clean(old)
+    return [dir, b]
   },
   async 'short before payday'() {
     const dir = folder('short'), a = await open(dir)

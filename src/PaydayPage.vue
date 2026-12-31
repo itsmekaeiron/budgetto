@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { call, keepTyped, type AheadRow, type Entry, type Page, type PastRow, type Ready, type Real } from './core'
+import { call, keepTyped, type AheadRow, type Entry, type Page, type PastRow, type Ready, type Real, type Restored } from './core'
+import BackupPage from './BackupPage.vue'
 import BalanceCheck from './BalanceCheck.vue'
 import LineEditor from './LineEditor.vue'
 import { day, daysBetween, t, today } from './words'
@@ -99,6 +100,7 @@ async function run(command: string, args: Record<string, unknown>, message: stri
   const before = new Set([...props.page.past.map((r) => `e${r.id}`), ...props.page.ahead.map((r) => r.kind + r.id)])
   try {
     const next = await call(command, args)
+    beforeRestore.value = ''
     problem.value = ''
     said.value = message
     emit('change', next)
@@ -130,7 +132,7 @@ async function save() {
   await nextTick()
   amountBox.value?.focus({ preventScroll: true })
 }
-const undo = () => run('undo', {}, t.value.undone)
+const undo = () => (beforeRestore.value ? putBack() : run('undo', {}, t.value.undone))
 
 const paying = ref(0)
 const payFrom = ref(0)
@@ -210,13 +212,13 @@ const removeRow = () => {
 
 /** Typing a number anywhere starts an entry; Ctrl+Z takes the last one back. */
 function keys(e: KeyboardEvent) {
-  if (checking.value || open.value) return
+  if (over.value || open.value) return
   const typing = (e.target as HTMLElement).matches('input, select')
   if ((e.ctrlKey || e.metaKey) && e.key === 'z') {
     const box = e.target as HTMLInputElement
     if (typing && box.value && box.tagName === 'INPUT') return
     e.preventDefault()
-    if (props.page.can_undo) undo()
+    if (props.page.can_undo || beforeRestore.value) undo()
   } else if (!typing && !e.ctrlKey && !e.altKey && !e.metaKey && /^[0-9.]$/.test(e.key)) {
     toToday()
     amountBox.value?.focus({ preventScroll: true })
@@ -224,23 +226,55 @@ function keys(e: KeyboardEvent) {
 }
 /** Today's line, with its messages, is below what can be seen. */
 const away = computed(() => !!now.value && lines.value.length > 0 && top.value + height.value < now.value.offsetTop + rowHeight.value / 2)
-const checking = ref(false)
+/** What covers the ledger, if anything. */
+const over = ref<'' | 'check' | 'backup'>('')
+const checking = computed(() => over.value === 'check')
 const checkButton = ref<HTMLButtonElement>()
+const backupButton = ref<HTMLButtonElement>()
 const saveCheck = (reals: Real[]) => run('check_balances', { reals }, t.value.check.saved)
-function openCheck() {
+function cover(what: 'check' | 'backup') {
   open.value = undefined
   problem.value = said.value = ''
-  checking.value = true
+  over.value = what
 }
-async function closeCheck() {
-  checking.value = false
+const openCheck = () => cover('check')
+async function closeOver() {
+  const button = checking.value ? checkButton : backupButton
+  over.value = ''
   problem.value = ''
   await nextTick()
   measure()
   toToday()
   if (said.value) amountBox.value?.focus({ preventScroll: true })
-  else checkButton.value?.focus()
+  else button.value?.focus()
 }
+function copySaved(page: Page) {
+  emit('change', page)
+  said.value = t.value.copy.saved
+  closeOver()
+}
+/** After a restore, Undo brings back what was here, not the last entry inside the copy. */
+const beforeRestore = ref('')
+function restored({ page, before }: Restored) {
+  emit('change', page)
+  beforeRestore.value = before ?? ''
+  fresh.value = ''
+  said.value = t.value.copy.restored
+  closeOver()
+}
+async function putBack() {
+  try {
+    await call('look_at', { name: beforeRestore.value })
+    restored(await call<Restored>('restore'))
+    beforeRestore.value = ''
+    said.value = t.value.copy.putBack
+  } catch (e) {
+    problem.value = t.value.errors[String(e)] ?? t.value.errors.other
+  }
+}
+const copyAge = computed(() => (props.page.last_copy ? daysBetween(props.page.last_copy, today()) : -1))
+const backupLabel = computed(() => (copyAge.value < 0 ? t.value.copy.none : copyAge.value > 30 ? t.value.copy.old(copyAge.value) : t.value.copy.open))
+const undoable = computed(() => said.value && ![t.value.undone, t.value.copy.saved, t.value.copy.putBack].includes(said.value) && (props.page.can_undo || !!beforeRestore.value))
 const stale = computed(() => {
   const age = (d: string | null) => (d ? daysBetween(d, today()) : 0)
   const old = props.page.accounts.filter((a) => age(a.checked) >= 7)
@@ -262,12 +296,12 @@ const widths = computed(() => {
 <template>
   <div class="book" :style="widths">
     <div ref="probe" class="probe" aria-hidden="true" />
-    <div v-show="!checking" class="heads line gutter" aria-hidden="true">
+    <div v-show="!over" class="heads line gutter" aria-hidden="true">
       <span>{{ t.date }}</span><span>{{ t.entry }}</span><span class="acct">{{ t.account }}</span>
       <span class="money out"><span class="full">{{ t.out }}</span><span class="slim">{{ t.amount }}</span></span><span class="money in">{{ t.in }}</span><span class="money bal">{{ t.balance }}</span>
     </div>
 
-    <main v-show="!checking" ref="scroller" class="pages gutter" tabindex="-1" @scroll.passive="top = scroller!.scrollTop">
+    <main v-show="!over" ref="scroller" class="pages gutter" tabindex="-1" @scroll.passive="top = scroller!.scrollTop">
       <div class="filler line" aria-hidden="true"><i class="out" /><i class="in" /><i class="bal" /></div>
       <div role="table" :aria-label="t.entry" :aria-rowcount="lines.length" class="past" :style="{ height: `${lines.length * rowHeight}px` }">
         <div
@@ -299,7 +333,7 @@ const widths = computed(() => {
           <span class="what">{{ day(today(), { week: true }) }}</span>
           <p id="line-message" class="message" role="status" :class="{ wrong: problem }">
             {{ problem || said }}
-            <button v-if="!problem && said && page.can_undo && said !== t.undone" type="button" class="quiet" @click="undo">{{ t.undo }}</button>
+            <button v-if="!problem && undoable" type="button" class="quiet" @click="undo">{{ t.undo }}</button>
           </p>
           <span class="in money soft nowlabel">{{ t.now }}</span>
           <strong class="money bal" :class="{ short: page.now.negative }">{{ page.now.text }}</strong>
@@ -355,13 +389,14 @@ const widths = computed(() => {
       </div>
       <p v-if="away && said && !open" class="away">
         {{ said }}
-        <button v-if="page.can_undo && said !== t.undone" type="button" class="quiet" @click="undo">{{ t.undo }}</button>
+        <button v-if="undoable" type="button" class="quiet" @click="undo">{{ t.undo }}</button>
       </p>
     </main>
 
-    <BalanceCheck v-if="checking" class="over" :accounts="page.accounts" :problem="problem" :save="saveCheck" @close="closeCheck" />
+    <BalanceCheck v-if="checking" class="over" :accounts="page.accounts" :problem="problem" :save="saveCheck" @close="closeOver" />
+    <BackupPage v-if="over === 'backup'" class="over" mode="page" :last="page.last_copy" @saved="copySaved" @restored="restored" @close="closeOver" />
 
-    <footer class="gutter" :class="{ brief: checking }">
+    <footer class="gutter" :class="{ brief: over }">
       <div class="total">
         <strong class="date" :title="t.payday(day(page.payday, { week: true }))">{{ day(page.payday) }}</strong>
         <div class="words">
@@ -375,7 +410,10 @@ const widths = computed(() => {
           <p class="answer money" :class="{ short: page.left.negative, long: page.left.text.length > 12 }">{{ page.left.negative ? '-' : '' }}₱{{ page.left.text.replace('-', '') }}</p>
           <p v-if="!page.left.negative && !page.payday_overdue" class="perday money"><strong>₱{{ page.per_day.text }}</strong> {{ t.aDay(page.days) }}</p>
         </div>
-        <p class="tools"><button v-if="!checking" ref="checkButton" class="quiet" @click="openCheck">{{ t.check.open }}</button></p>
+        <p v-if="!over" class="tools">
+          <button ref="checkButton" class="quiet" @click="openCheck">{{ t.check.open }}</button>
+          <button ref="backupButton" class="quiet" @click="cover('backup')">{{ backupLabel }}</button>
+        </p>
       </div>
     </footer>
   </div>

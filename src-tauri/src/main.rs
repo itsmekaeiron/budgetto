@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod copies;
 mod view;
 
 use budgetto_core::Store;
@@ -11,10 +12,13 @@ use tauri::{Manager, WindowEvent};
 pub struct Data {
     path: PathBuf,
     store: Mutex<Option<Store>>,
+    /// The copy being looked at. Paths stay on this side; the page never sees or sends one.
+    picked: Mutex<Option<PathBuf>>,
 }
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let mut dir = app.path().app_data_dir()?;
             // Tests use their own folder. Released builds ignore this.
@@ -23,7 +27,7 @@ fn main() {
                     dir = d.into();
                 }
             }
-            app.manage(Data { path: dir.join("data.db"), store: Mutex::new(None) });
+            app.manage(Data { path: dir.join("data.db"), store: Mutex::new(None), picked: Mutex::new(None) });
             Ok(())
         })
         .on_window_event(|w, e| {
@@ -41,6 +45,12 @@ fn main() {
             commands::salary,
             commands::pay_bill,
             commands::undo,
+            copies::daily_copy,
+            copies::save_copy,
+            copies::find_copy,
+            copies::kept_copies,
+            copies::look_at,
+            copies::restore,
             commands::receive,
             commands::move_money,
             commands::entry,
