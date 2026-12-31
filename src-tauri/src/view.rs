@@ -25,8 +25,6 @@ pub struct Ready {
     payday: String,
     payday_overdue: bool,
     short: Option<Short>,
-    /// The day the longest-unchecked spendable account was last known to be right.
-    checked: Option<String>,
     /// The latest entry is after today, so the computer's date may be wrong.
     date_warning: bool,
     can_undo: bool,
@@ -44,6 +42,8 @@ pub struct AccountView {
     id: Id,
     name: String,
     balance: Amount,
+    /// The day it was last known to be right.
+    checked: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -153,11 +153,21 @@ pub fn page(store: &Store, today: Date) -> Result<Page> {
 
     let now: Centavos = left.spendable.iter().map(|a| a.balance).sum();
     // Until its first check, an account was last known right on the day it was added.
-    let added = |id| {
-        past.iter().find(|r| r.kind == "opening" && (r.to == Some(id) || r.from == Some(id))).map(|r| r.day.clone())
+    let checked_on = |id, last: Option<Date>| {
+        let added = || past.iter().find(|r| r.kind == "opening" && (r.to == Some(id) || r.from == Some(id)));
+        last.map(|d| d.to_string()).or_else(|| added().map(|r| r.day.clone()))
     };
-    let checked =
-        left.spendable.iter().filter_map(|a| a.last_check.map(|d| d.to_string()).or_else(|| added(a.id))).min();
+    let accounts: Vec<AccountView> = store
+        .accounts()?
+        .into_iter()
+        .filter(|a| a.spendable)
+        .map(|a| AccountView {
+            checked: checked_on(a.id, a.last_check),
+            id: a.id,
+            name: a.name,
+            balance: a.balance.into(),
+        })
+        .collect();
     let short = left.short.map(|s| Short {
         day: s.day.to_string(),
         name: s.cause.and_then(name_of),
@@ -170,12 +180,7 @@ pub fn page(store: &Store, today: Date) -> Result<Page> {
         date_warning,
         past,
         now: now.into(),
-        accounts: store
-            .accounts()?
-            .into_iter()
-            .filter(|a| a.spendable)
-            .map(|a| AccountView { id: a.id, name: a.name, balance: a.balance.into() })
-            .collect(),
+        accounts,
         ahead,
         left: left.left.into(),
         per_day: left.per_day.into(),
@@ -183,7 +188,6 @@ pub fn page(store: &Store, today: Date) -> Result<Page> {
         payday: left.payday.to_string(),
         payday_overdue: left.payday_overdue,
         short,
-        checked,
         can_undo: can_undo(store)?,
     })))
 }
@@ -192,4 +196,50 @@ pub fn page(store: &Store, today: Date) -> Result<Page> {
 pub fn can_undo(store: &Store) -> Result<bool> {
     let latest = store.history(500)?.into_iter().find(|a| !a.undone && a.kind != "undo");
     Ok(latest.is_some_and(|a| a.kind != "set_payday"))
+}
+
+#[derive(Serialize)]
+pub struct Finding {
+    account: Id,
+    difference: Amount,
+    asks: Vec<AskView>,
+    /// None when everything is explained.
+    unlisted: Option<Amount>,
+}
+
+#[derive(Serialize)]
+pub struct AskView {
+    kind: &'static str,
+    /// The bill, or the other account.
+    id: Id,
+    name: String,
+    amount: String,
+    yes: bool,
+}
+
+pub fn findings(store: &Store, found: Vec<budgetto_core::Finding>) -> Result<Vec<Finding>> {
+    let (accounts, bills) = (store.accounts()?, store.bills()?);
+    let account = |id| accounts.iter().find(|a| a.id == id).map(|a| a.name.clone()).unwrap_or_default();
+    let bill = |id| bills.iter().find(|b| b.id == id).map(|b| b.name.clone()).unwrap_or_default();
+    Ok(found
+        .into_iter()
+        .map(|f| Finding {
+            account: f.account,
+            difference: f.difference.into(),
+            unlisted: (f.unlisted != Centavos::ZERO).then(|| f.unlisted.into()),
+            asks: f
+                .asks
+                .into_iter()
+                .map(|a| {
+                    let (kind, id, name) = match a.what {
+                        Maybe::PaidBill { bill: id, .. } => ("bill", id, bill(id)),
+                        Maybe::SalaryArrived => ("salary", 0, String::new()),
+                        Maybe::TransferWith { account: id } if f.difference < Centavos::ZERO => ("to", id, account(id)),
+                        Maybe::TransferWith { account: id } => ("from", id, account(id)),
+                    };
+                    AskView { kind, id, name, amount: plain(a.amount), yes: a.yes }
+                })
+                .collect(),
+        })
+        .collect())
 }

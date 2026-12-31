@@ -5,6 +5,7 @@
 //! device date can be tested and never hides inside a calculation.
 
 mod backup;
+mod check;
 mod date;
 mod db;
 mod error;
@@ -15,6 +16,7 @@ mod payday;
 mod store;
 
 pub use backup::BackupInfo;
+pub use check::{Ask, Finding, Real};
 pub use date::{Date, Weekday};
 pub use error::{Error, Result};
 pub use ledger::{Row, RowKind, Scope};

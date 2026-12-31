@@ -3,7 +3,10 @@ import { watch, type Ref } from 'vue'
 import { today } from './words'
 
 export interface Amount { text: string; negative: boolean }
-export interface AccountView { id: number; name: string; balance: Amount }
+export interface AccountView { id: number; name: string; balance: Amount; checked: string | null }
+export interface Real { account: number; actual: string; paid: number[]; salary: boolean; moved: number | null }
+export interface Ask { kind: 'bill' | 'salary' | 'to' | 'from'; id: number; name: string; amount: string; yes: boolean }
+export interface Finding { account: number; difference: Amount; asks: Ask[]; unlisted: Amount | null }
 export interface PastRow {
   id: number
   kind: 'opening' | 'expense' | 'income' | 'salary' | 'transfer' | 'unlisted_out' | 'unlisted_in'
@@ -17,7 +20,7 @@ export interface Ready {
   past: PastRow[]; now: Amount; accounts: AccountView[]; ahead: AheadRow[]
   left: Amount; per_day: Amount; days: number; payday: string; payday_overdue: boolean
   short: { day: string; name: string | null; by: string } | null
-  checked: string | null; date_warning: boolean; can_undo: boolean
+  date_warning: boolean; can_undo: boolean
 }
 export type Page = { state: 'new' } | Ready
 export interface Payday { rule: string; from: string | null; day: number | null; shift: string }

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { call, keepTyped, type AheadRow, type Page, type PastRow, type Ready } from './core'
-import { day, daysBetween, lang, setLang, t, today } from './words'
+import { call, keepTyped, type AheadRow, type Page, type PastRow, type Ready, type Real } from './core'
+import BalanceCheck from './BalanceCheck.vue'
+import { day, daysBetween, t, today } from './words'
 
 const props = defineProps<{ page: Ready }>()
 const emit = defineEmits<{ change: [Page] }>()
@@ -130,6 +131,7 @@ async function pay(bill: number) {
 
 /** Typing a number anywhere starts an entry; Ctrl+Z takes the last one back. */
 function keys(e: KeyboardEvent) {
+  if (checking.value) return
   const typing = (e.target as HTMLElement).matches('input, select')
   if ((e.ctrlKey || e.metaKey) && e.key === 'z') {
     const box = e.target as HTMLInputElement
@@ -141,10 +143,28 @@ function keys(e: KeyboardEvent) {
     amountBox.value?.focus({ preventScroll: true })
   } else if (e.key === 'Escape') paying.value = 0
 }
-const working = ref(false)
+const checking = ref(false)
+const checkButton = ref<HTMLButtonElement>()
+const saveCheck = (reals: Real[]) => run('check_balances', { reals }, t.value.check.saved)
+function openCheck() {
+  problem.value = said.value = ''
+  checking.value = true
+}
+async function closeCheck() {
+  checking.value = false
+  problem.value = ''
+  await nextTick()
+  measure()
+  toToday()
+  if (said.value) amountBox.value?.focus({ preventScroll: true })
+  else checkButton.value?.focus()
+}
 const stale = computed(() => {
-  const n = props.page.checked ? daysBetween(props.page.checked, today()) : 0
-  return n >= 7 ? n : 0
+  const age = (d: string | null) => (d ? daysBetween(d, today()) : 0)
+  const old = props.page.accounts.filter((a) => age(a.checked) >= 7)
+  if (!old.length) return ''
+  const days = Math.max(...old.map((a) => age(a.checked)))
+  return old.length === props.page.accounts.length ? t.value.stale(days) : t.value.staleSome(old.map((a) => a.name).join(', '), days)
 })
 /** Money columns widen together when an amount needs it, so nothing spills or is cut. */
 const widths = computed(() => {
@@ -160,12 +180,12 @@ const widths = computed(() => {
 <template>
   <div class="book" :style="widths">
     <div ref="probe" class="probe" aria-hidden="true" />
-    <div class="heads line gutter" aria-hidden="true">
+    <div v-show="!checking" class="heads line gutter" aria-hidden="true">
       <span>{{ t.date }}</span><span>{{ t.entry }}</span><span class="acct">{{ t.account }}</span>
       <span class="money out"><span class="full">{{ t.out }}</span><span class="slim">{{ t.amount }}</span></span><span class="money in">{{ t.in }}</span><span class="money bal">{{ t.balance }}</span>
     </div>
 
-    <main ref="scroller" class="pages gutter" tabindex="-1" @scroll.passive="top = scroller!.scrollTop">
+    <main v-show="!checking" ref="scroller" class="pages gutter" tabindex="-1" @scroll.passive="top = scroller!.scrollTop">
       <div class="filler line" aria-hidden="true"><i class="out" /><i class="in" /><i class="bal" /></div>
       <div role="table" :aria-label="t.entry" :aria-rowcount="lines.length" class="past" :style="{ height: `${lines.length * rowHeight}px` }">
         <div
@@ -237,11 +257,9 @@ const widths = computed(() => {
       </div>
     </main>
 
-    <footer class="gutter">
-      <div v-if="working" id="working" class="working">
-        <span v-for="a in page.accounts" :key="a.id">{{ a.name }} <span class="money" :class="{ short: a.balance.negative }">{{ a.balance.text }}</span></span>
-        <button class="quiet" :lang="lang === 'en' ? 'fil' : 'en'" @click="setLang(lang === 'en' ? 'fil' : 'en')">{{ lang === 'en' ? 'Filipino' : 'English' }}</button>
-      </div>
+    <BalanceCheck v-if="checking" class="over" :accounts="page.accounts" :problem="problem" :save="saveCheck" @close="closeCheck" />
+
+    <footer class="gutter" :class="{ brief: checking }">
       <div class="total">
         <strong class="date" :title="t.payday(day(page.payday, { week: true }))">{{ day(page.payday) }}</strong>
         <div class="words">
@@ -249,13 +267,13 @@ const widths = computed(() => {
           <p v-if="page.payday_overdue">{{ page.payday === today() ? t.paydayToday : t.paydayLate(day(page.payday)) }}</p>
           <p v-if="page.short" class="short">{{ page.short.name ? t.runsOut(day(page.short.day), page.short.name) : t.alreadyOut }}</p>
           <p v-if="page.date_warning">{{ t.dateWarning }}</p>
-          <p v-else-if="stale">{{ t.stale(stale) }}</p>
+          <p v-else-if="stale">{{ stale }}</p>
         </div>
         <div class="sum" aria-live="polite">
           <p class="answer money" :class="{ short: page.left.negative, long: page.left.text.length > 12 }">{{ page.left.negative ? '-' : '' }}₱{{ page.left.text.replace('-', '') }}</p>
           <p v-if="!page.left.negative && !page.payday_overdue" class="perday money"><strong>₱{{ page.per_day.text }}</strong> {{ t.aDay(page.days) }}</p>
         </div>
-        <p class="tools"><button class="quiet" :aria-expanded="working" aria-controls="working" @click="working = !working">{{ t.where }}</button></p>
+        <p class="tools"><button v-if="!checking" ref="checkButton" class="quiet" @click="openCheck">{{ t.check.open }}</button></p>
       </div>
     </footer>
   </div>
@@ -437,17 +455,20 @@ footer {
   padding-block: var(--s3) var(--s4);
   border-top: var(--line-ink) solid var(--rule-ink);
 }
+.heads {
+  grid-row: 1;
+}
+.pages {
+  grid-row: 2;
+}
+.over {
+  grid-row: 1 / 3;
+}
+footer {
+  grid-row: 3;
+}
 .sum {
   display: contents;
-}
-.working {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: var(--s1) var(--s6);
-  padding-bottom: var(--s3);
-  max-height: 8rem;
-  overflow-y: auto;
 }
 .total {
   display: grid;
@@ -585,6 +606,13 @@ h1 {
   }
   .answer.long {
     font-size: calc(var(--text-answer) * 0.55);
+  }
+  .brief .words p,
+  .brief .perday {
+    display: none;
+  }
+  .brief .answer {
+    font-size: var(--text-large);
   }
 }
 </style>

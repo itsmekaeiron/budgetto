@@ -63,16 +63,20 @@ export async function open(dir, { date = '2026-12-31T10:00:00', dark = false, wi
   await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `{const D=Date,shift=new D(${JSON.stringify(date)})-D.now();globalThis.Date=class extends D{constructor(...a){a.length?super(...a):super(D.now()+shift)}};
     try{localStorage.setItem('lang',${JSON.stringify(lang)})}catch{};document.addEventListener('DOMContentLoaded',()=>document.documentElement.style.fontSize='${16 * zoom}px')}` })
+  await js('window.beforeReload = true')
   await send('Page.reload')
-  await until(`document.querySelector('.book,.start,.problem') && document.fonts.status==='loaded'`, 'first page')
+  await until(`!window.beforeReload && document.querySelector('.book,.start,.problem') && document.fonts.status==='loaded'`, 'first page')
   await sleep(150)
   const key = async (k, mod = 0) => {
-    const codes = { Enter: 13, Tab: 9, Escape: 27, ArrowDown: 40, '.': 190, ',': 188 }
+    const codes = { Shift: 16, Enter: 13, Tab: 9, Escape: 27, ArrowDown: 40, '.': 190, ',': 188, ' ': 32 }
     const text = k === 'Enter' ? '\r' : k.length === 1 && !mod ? k : undefined
     const base = { key: k, windowsVirtualKeyCode: codes[k] ?? k.toUpperCase().charCodeAt(0), modifiers: mod, code: k.length === 1 ? undefined : k }
     await send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', text, ...base })
     await send('Input.dispatchKeyEvent', { type: 'keyUp', ...base })
   }
+  // WebView2 drops test input until the window has been drawn once, so wait for a harmless key to arrive.
+  await js(`addEventListener('keydown', () => (window.awake = true), { once: true, capture: true })`)
+  for (let i = 0; i < 100 && !(await js('return !!window.awake')); i++) { await key('Shift'); await sleep(20) }
   return {
     js, until, key, errors, send, app,
     type: async (s) => { for (const c of s) await key(c) },
