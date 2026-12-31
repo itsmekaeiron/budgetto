@@ -11,6 +11,8 @@ pub enum Error {
     NotPositive,
     TooLarge,
     BadDate,
+    /// Before the ledger starts (already in the starting balances), or in the future.
+    DayOutsideLedger,
     BadSchedule,
     EmptyName,
     NameTaken,
@@ -43,6 +45,7 @@ impl fmt::Display for Error {
             Error::NotPositive => "amount must be more than zero",
             Error::TooLarge => "amount is too large",
             Error::BadDate => "date not understood",
+            Error::DayOutsideLedger => "date is outside the ledger",
             Error::BadSchedule => "payday schedule is not valid",
             Error::EmptyName => "name is empty",
             Error::NameTaken => "name is already used",

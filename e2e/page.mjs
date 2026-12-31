@@ -2,6 +2,15 @@
 import assert from 'node:assert/strict'
 import { open, folder, clean, sleep } from './drive.mjs'
 
+const set = (a, q, value) => a.js(`const e=document.querySelector(${JSON.stringify(q)});if(!e)throw Error('no ${q}');e.value=${JSON.stringify(value)};e.dispatchEvent(new Event(e.tagName==='SELECT'?'change':'input'))`)
+const total = (a, text) => a.until(`document.querySelector('.answer').innerText===${JSON.stringify(text)}`, 'total ' + text)
+/** Opens the last ledger line with this name. */
+const openLine = async (a, name) => {
+  await a.js(`const e=[...document.querySelectorAll('.row .name')].filter(e=>e.innerText===${JSON.stringify(name)}).pop();if(!e)throw Error('no line ${name}');e.focus()`)
+  await a.key('Enter')
+  await a.until(`document.querySelector('.editor')`)
+  await a.until(`document.querySelector('.editor').contains(document.activeElement)`)
+}
 const answer = (a) => a.text('.answer')
 const tests = {
   async 'first use to first answer, keyboard only'() {
@@ -151,6 +160,87 @@ const tests = {
     assert.equal(await a.js(`return document.querySelector('.words').innerText.includes('not checked')`), false)
     return [dir, a]
   },
+  async 'change and delete a past entry'() {
+    const dir = folder('normal'), a = await open(dir)
+    await openLine(a, 'Palengke') // Dec 28, Cash, 640
+    await a.shot('edit-expense')
+    await a.type('6x4'); await a.key('Enter')
+    await a.until(`document.querySelector('.editor [role=alert]').innerText.includes('1234.50')`)
+    await a.js(`document.querySelector('.editor .w-amount').select()`); await a.type('64'); await a.key('Enter')
+    await total(a, '₱11,094.00') // 576 more
+    await a.until(`document.activeElement.innerText==='Palengke'`, 'focus returns to the line')
+    await a.key('z', 2); await total(a, '₱10,518.00')
+    await openLine(a, 'Palengke')
+    await set(a, '.editor [type=date]', '2027-01-03'); await a.key('Enter')
+    await a.until(`document.querySelector('.editor [role=alert]').innerText.includes('up to today')`)
+    await set(a, '.editor [type=date]', '2026-12-01'); await a.key('Enter'); await sleep(100)
+    assert.match(await a.text('.editor [role=alert]'), /first day here/, 'before the ledger starts')
+    await set(a, '.editor [type=date]', '2026-12-16'); await a.key('Enter')
+    await a.until(`!document.querySelector('.editor')`)
+    assert.equal(await answer(a), '₱10,518.00')
+    await a.until(`document.activeElement.innerText==='Palengke'`, 'focus follows the moved line')
+    assert.equal(await a.js(`const n=document.activeElement.closest('.row').getBoundingClientRect(),s=document.querySelector('.pages').getBoundingClientRect();return n.top>=s.top&&n.bottom<=s.bottom`), true, 'the moved line is in view')
+    // Scrolled back, the message and Undo still have to be in sight.
+    await a.until(`document.querySelector('.away')?.innerText.includes('Changed.')`)
+    await a.shot('edit-away')
+    await a.click('.away button'); await a.until(`!document.querySelector('.away')`)
+    await openLine(a, 'Palengke'); await a.click('.editor .quiet', 'Delete')
+    await total(a, '₱11,158.00')
+    await a.key('z', 2); await total(a, '₱10,518.00')
+    // Before the GCash check of Dec 29: the checked balance must stand, and the page says why.
+    await openLine(a, 'Gamot ni Nanay'); await a.type('12.75'); await a.key('Enter')
+    await a.until(`document.querySelector('.message').innerText.includes('still holds')`)
+    assert.equal(await answer(a), '₱10,518.00')
+    await a.shot('edit-held')
+    assert.match(await a.text('.past'), /Unlisted spending\s+GCash\s+1,001\.00/) // 701 + 300
+    await openLine(a, 'Unlisted spending'); await a.key('Escape')
+    await a.until(`!document.querySelector('.editor') && document.activeElement.innerText==='Unlisted spending'`)
+    return [dir, a]
+  },
+  async 'say what unlisted spending was'() {
+    const dir = folder('normal'), a = await open(dir)
+    await a.click('.tools button'); await a.until(`document.querySelector('.real')`)
+    await a.key('Enter'); await a.type('1200'); await a.key('Enter'); await a.key('Enter')
+    await total(a, '₱8,518.00') // 2,000 gone, and Meralco still held back
+    await openLine(a, 'Unlisted spending')
+    await a.shot('edit-unlisted')
+    await a.click('.bills label', 'Meralco')
+    await a.click('.editor .main')
+    await total(a, '₱10,368.00') // only 150 is truly gone
+    assert.doesNotMatch(await a.text('.ahead'), /Meralco/)
+    await openLine(a, 'Unlisted spending')
+    await a.js(`document.querySelector('.editor .f-note input').focus()`); await a.type('Pamasahe'); await a.key('Enter')
+    await a.until(`document.querySelector('.past').innerText.includes('Pamasahe')`)
+    assert.equal(await answer(a), '₱10,368.00')
+    return [dir, a]
+  },
+  async 'move money, take money in, change bills'() {
+    const dir = folder('normal'), a = await open(dir)
+    await set(a, '.w-kind', 'moved')
+    await set(a, 'select.w-note', '3'); await sleep(50); await set(a, '.two select', '1')
+    assert.match(await a.text('.two select'), /To Cash/)
+    await a.shot('moving')
+    await a.js(`document.querySelector('.two input').focus()`); await a.type('15')
+    await a.js(`document.querySelector('.write .w-amount').focus()`); await a.type('500'); await a.key('Enter')
+    await total(a, '₱10,503.00') // only the fee is gone
+    assert.match(await a.text('.past'), /BPI → Cash/)
+    assert.match(await a.text('.past'), /Fee\s+BPI\s+15\.00/)
+    await a.click('.past .name', 'Moved')
+    await a.until(`document.querySelector('.editor')`)
+    await a.key('Escape'); await a.until(`!document.querySelector('.editor')`)
+    await openLine(a, 'Moved')
+    assert.equal(await a.js(`return document.querySelector('.f-fee input').value`), '15.00')
+    await a.shot('edit-moved')
+    await set(a, '.f-fee input', ''); await a.key('Enter'); await total(a, '₱10,518.00')
+    await set(a, '.w-kind', 'moneyIn'); await a.js(`document.querySelector('.write .w-amount').focus()`)
+    await a.type('250'); await a.key('Enter'); await total(a, '₱10,768.00')
+    assert.equal(await a.text('.total .date'), 'Jan 15', 'other money must not move payday')
+    await openLine(a, 'Rent'); await a.shot('edit-bill'); await a.type('5000'); await a.key('Enter'); await total(a, '₱10,268.00')
+    await openLine(a, 'Rent'); await a.click('.editor .quiet', 'Delete'); await total(a, '₱15,268.00')
+    await a.key('z', 2); await total(a, '₱10,268.00')
+    await openLine(a, 'Rent'); await a.key('Escape'); await a.until(`document.activeElement.innerText==='Rent'`)
+    return [dir, a]
+  },
   async 'short before payday'() {
     const dir = folder('short'), a = await open(dir)
     assert.equal(await answer(a), '-₱832.00') // 768.00 left with 4,500 rent; rent here is 6,100
@@ -182,8 +272,8 @@ const tests = {
     const bare = nodes.filter((n) => !n.ignored && ['button', 'textbox', 'combobox'].includes(n.role?.value) && !n.name?.value)
     assert.equal(bare.length, 0, JSON.stringify(bare.map((n) => n.role)))
     const seen = new Set()
-    for (let i = 0; i < 14; i++) { seen.add(await a.js(`const e=document.activeElement;return e.getAttribute('aria-label')||e.innerText`)); await a.key('Tab') }
-    for (const want of ['Amount', 'What was it for?', 'Account', 'Add', 'Kind of entry', 'Mark paid: Rent', 'Check balances']) assert.ok(seen.has(want), `Tab never reached ${want}`)
+    for (let i = 0; i < 22; i++) { seen.add(await a.js(`const e=document.activeElement;return e.getAttribute('aria-label')||e.innerText`)); await a.key('Tab') }
+    for (const want of ['Amount', 'What was it for?', 'Account', 'Add', 'Kind of entry', 'Mark paid: Rent', 'Change Rent', 'Check balances']) assert.ok(seen.has(want), `Tab never reached ${want}`)
     assert.equal(await a.js(`const s=document.querySelector('.pages');return s.scrollWidth-s.clientWidth`), 0, 'sideways scrolling')
     return [dir, a]
   },

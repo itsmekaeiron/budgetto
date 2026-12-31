@@ -9,7 +9,7 @@ export interface Ask { kind: 'bill' | 'salary' | 'to' | 'from'; id: number; name
 export interface Finding { account: number; difference: Amount; asks: Ask[]; unlisted: Amount | null }
 export interface PastRow {
   id: number
-  kind: 'opening' | 'expense' | 'income' | 'salary' | 'transfer' | 'unlisted_out' | 'unlisted_in'
+  kind: 'opening' | 'expense' | 'fee' | 'income' | 'salary' | 'transfer' | 'unlisted_out' | 'unlisted_in'
   day: string; note: string; from: number | null; to: number | null; out: string | null; in: string | null; balance: Amount
 }
 export interface AheadRow {
@@ -21,6 +21,10 @@ export interface Ready {
   left: Amount; per_day: Amount; days: number; payday: string; payday_overdue: boolean
   short: { day: string; name: string | null; by: string } | null
   date_warning: boolean; can_undo: boolean
+}
+export interface Entry {
+  id: number; kind: PastRow['kind']; day: string; note: string; from: number | null; to: number | null; amount: string; fee: string
+  others: [number, string][]; bills: [number, string, string][]
 }
 export type Page = { state: 'new' } | Ready
 export interface Payday { rule: string; from: string | null; day: number | null; shift: string }

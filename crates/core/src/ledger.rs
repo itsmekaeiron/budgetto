@@ -17,6 +17,19 @@ pub enum RowKind {
     Unlisted,
 }
 
+impl RowKind {
+    pub(crate) fn from_text(s: &str) -> RowKind {
+        match s {
+            "opening" => RowKind::Opening,
+            "income" => RowKind::Income,
+            "salary" => RowKind::Salary,
+            "transfer" => RowKind::Transfer,
+            "unlisted" => RowKind::Unlisted,
+            _ => RowKind::Expense,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub entry: Id,
@@ -63,14 +76,7 @@ impl Store {
             running += change;
             out.push(Row {
                 entry: r.get(0)?,
-                kind: match r.get::<_, String>(1)?.as_str() {
-                    "opening" => RowKind::Opening,
-                    "income" => RowKind::Income,
-                    "salary" => RowKind::Salary,
-                    "transfer" => RowKind::Transfer,
-                    "unlisted" => RowKind::Unlisted,
-                    _ => RowKind::Expense,
-                },
+                kind: RowKind::from_text(&r.get::<_, String>(1)?),
                 day: r.get(2)?,
                 note: r.get(3)?,
                 category: r.get(4)?,

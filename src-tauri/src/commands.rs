@@ -11,9 +11,11 @@ fn code(e: Error) -> &'static str {
         Error::NotPositive => "not_positive",
         Error::TooLarge => "too_large",
         Error::BadDate => "bad_date",
+        Error::DayOutsideLedger => "day_outside",
         Error::EmptyName => "empty_name",
         Error::NameTaken => "name_taken",
         Error::AlreadyPaid => "already_paid",
+        Error::SameAccount => "same_account",
         Error::NothingToUndo => "nothing_to_undo",
         Error::NewerVersion => "newer_version",
         Error::NotABackup | Error::DamagedBackup => "damaged",
@@ -147,6 +149,104 @@ fn simple(account: Id, amount: &str, note: &str, day: Date) -> Result<Simple> {
 #[tauri::command]
 pub fn spend(data: State<Data>, today: &str, amount: &str, note: &str, account: Id) -> Answer<Page> {
     with(&data, today, |s, day| s.add(&EntryInput::Expense(simple(account, amount, note, day)?)).map(drop))
+}
+
+/// Money in that is not salary, so payday stays where it is.
+#[tauri::command]
+pub fn receive(data: State<Data>, today: &str, amount: &str, note: &str, account: Id) -> Answer<Page> {
+    with(&data, today, |s, day| s.add(&EntryInput::Income(simple(account, amount, note, day)?)).map(drop))
+}
+
+/// An empty fee is no fee.
+fn fee(text: &str) -> Result<Centavos> {
+    if text.trim().is_empty() {
+        Ok(Centavos::ZERO)
+    } else {
+        Centavos::parse(text)
+    }
+}
+
+#[tauri::command]
+pub fn move_money(data: State<Data>, today: &str, amount: &str, fee: &str, from: Id, to: Id) -> Answer<Page> {
+    with(&data, today, |s, day| {
+        let (amount, fee) = (Centavos::parse(amount)?, self::fee(fee)?);
+        let note = String::new();
+        s.add(&EntryInput::Transfer(Transfer { from, to, amount, fee, day, note, before_check: false })).map(drop)
+    })
+}
+
+#[tauri::command]
+pub fn entry(data: State<Data>, today: &str, id: Id) -> Answer<view::Entry> {
+    using(&data, today, |s, day| view::entry(s, id, day))
+}
+
+/// An entry as typed. For a transfer, `account` is where the money left.
+#[derive(Deserialize)]
+pub struct Changed {
+    day: String,
+    amount: String,
+    note: String,
+    account: Id,
+    to: Option<Id>,
+    fee: String,
+}
+
+#[tauri::command]
+pub fn change_entry(data: State<Data>, today: &str, id: Id, changed: Changed) -> Answer<Page> {
+    with(&data, today, |s, today| {
+        let old = s.entry(id)?;
+        let (day, amount) = (Date::parse(&changed.day)?, Centavos::parse(&changed.amount)?);
+        // What has not happened yet is a bill, not an entry.
+        let too_early = s.first_day()?.is_some_and(|first| day < first);
+        if day != old.day && (day > today || too_early) {
+            return Err(Error::DayOutsideLedger);
+        }
+        let simple = Simple {
+            account: changed.account,
+            amount,
+            day,
+            note: changed.note.clone(),
+            category: old.category.clone(),
+            before_check: old.before_check,
+        };
+        let input = match (old.kind, changed.to) {
+            (RowKind::Transfer, Some(to)) => EntryInput::Transfer(Transfer {
+                from: changed.account,
+                to,
+                amount,
+                fee: fee(&changed.fee)?,
+                day,
+                note: changed.note,
+                before_check: old.before_check,
+            }),
+            (RowKind::Expense, _) => EntryInput::Expense(simple),
+            _ => EntryInput::Income(simple),
+        };
+        s.edit(id, &input)
+    })
+}
+
+#[tauri::command]
+pub fn delete_entry(data: State<Data>, today: &str, id: Id) -> Answer<Page> {
+    with(&data, today, |s, _| s.delete(id))
+}
+
+#[tauri::command]
+pub fn explain(data: State<Data>, today: &str, id: Id, amount: &str, note: &str, bill: Option<Id>) -> Answer<Page> {
+    with(&data, today, |s, _| {
+        let amount = if bill.is_some() { Centavos::ZERO } else { Centavos::parse(amount)? };
+        s.explain(id, amount, note, bill).map(drop)
+    })
+}
+
+#[tauri::command]
+pub fn change_bill(data: State<Data>, today: &str, id: Id, amount: &str, note: &str, due: &str) -> Answer<Page> {
+    with(&data, today, |s, _| s.edit_bill(id, note, Centavos::parse(amount)?, Date::parse(due)?))
+}
+
+#[tauri::command]
+pub fn delete_bill(data: State<Data>, today: &str, id: Id) -> Answer<Page> {
+    with(&data, today, |s, _| s.delete_bill(id))
 }
 
 #[tauri::command]

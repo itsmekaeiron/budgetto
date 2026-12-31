@@ -6,7 +6,14 @@ const check = async (a) => {
   await a.type('1072'); await a.key('Enter'); await a.type('1200')
   await a.until(`document.querySelector('.ask')`)
 }
+const line = (name) => async (a) => {
+  await a.click('.name', name)
+  await a.until(`document.querySelector('.editor')`)
+  await a.js('await new Promise((r) => setTimeout(r, 150))')
+}
 const states = {
+  'edit-dark': ['normal', { dark: true }, line('Tricycle')], 'edit-narrow': ['normal', { width: 400 }, line('Sweldo')], 'edit-200': ['normal', { zoom: 2 }, line('Sweldo')],
+  'edit-long': ['long', {}, line('Association')], 'edit-filipino': ['normal', { lang: 'fil' }, line('Gastos na di')], 'edit-bill-narrow': ['normal', { width: 400, dark: true }, line('Meralco')],
   'check-dark': ['normal', { dark: true }, check], 'check-narrow': ['normal', { width: 400 }, check], 'check-200': ['normal', { zoom: 2 }, check],
   'check-long': ['long', {}, check], 'check-filipino': ['normal', { lang: 'fil' }, check], 'check-huge': ['huge', {}, check], 'check-short': ['short', { dark: true }, async (a) => { await a.click('.tools button') }],
   normal: ['normal'], 'normal-dark': ['normal', { dark: true }], short: ['short'], 'short-dark': ['short', { dark: true }],

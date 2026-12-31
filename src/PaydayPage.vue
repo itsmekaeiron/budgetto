@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { call, keepTyped, type AheadRow, type Page, type PastRow, type Ready, type Real } from './core'
+import { call, keepTyped, type AheadRow, type Entry, type Page, type PastRow, type Ready, type Real } from './core'
 import BalanceCheck from './BalanceCheck.vue'
+import LineEditor from './LineEditor.vue'
 import { day, daysBetween, t, today } from './words'
 
 const props = defineProps<{ page: Ready }>()
@@ -66,13 +67,23 @@ const label = (r: PastRow) => r.note || (r.kind === 'salary' ? t.value.salary : 
 const aheadLabel = (r: AheadRow) => (r.kind === 'card' ? `${t.value.card}: ${r.name}` : r.name)
 
 // ---- Writing a line. What is typed is kept until it is saved, even if the app closes.
-type Kind = 'spent' | 'bill' | 'salary'
-const draft = ref({ kind: 'spent' as Kind, amount: '', note: '', account: 0, due: '' })
+type Kind = 'spent' | 'moneyIn' | 'moved' | 'bill' | 'salary'
+const draft = ref({ kind: 'spent' as Kind, amount: '', note: '', account: 0, to: 0, fee: '', due: '' })
 keepTyped('entry', draft)
 watch(
   () => props.page.accounts,
   (list) => {
     if (!list.some((a) => a.id === draft.value.account)) draft.value.account = list[0]?.id ?? 0
+  },
+  { immediate: true },
+)
+// Money cannot move to the account it is leaving, so offer the next one.
+watch(
+  () => [draft.value.account, draft.value.to, props.page.accounts],
+  () => {
+    const d = draft.value, others = props.page.accounts.filter((a) => a.id !== d.account)
+    if (!others.some((a) => a.id === d.to)) d.to = others[0]?.id ?? 0
+    if (d.kind === 'moved' && !others.length) d.kind = 'spent'
   },
   { immediate: true },
 )
@@ -82,7 +93,7 @@ const said = ref('')
 const fresh = ref('')
 const busy = ref(false)
 
-async function run(command: string, args: Record<string, unknown>, message: string) {
+async function run(command: string, args: Record<string, unknown>, message: string, stay = false) {
   if (busy.value) return false
   busy.value = true
   const before = new Set([...props.page.past.map((r) => `e${r.id}`), ...props.page.ahead.map((r) => r.kind + r.id)])
@@ -95,7 +106,7 @@ async function run(command: string, args: Record<string, unknown>, message: stri
       fresh.value = [...next.past.map((r) => `e${r.id}`), ...next.ahead.map((r) => r.kind + r.id)].find((k) => !before.has(k)) ?? ''
     }
     await nextTick()
-    toToday()
+    if (!stay) toToday()
     return true
   } catch (e) {
     problem.value = t.value.errors[String(e)] ?? t.value.errors.other
@@ -106,11 +117,16 @@ async function run(command: string, args: Record<string, unknown>, message: stri
   }
 }
 async function save() {
-  const { kind, amount, note, account, due } = draft.value
-  const ok = kind === 'bill'
-    ? await run('add_bill', { amount, note, due: due || props.page.payday }, t.value.saved.bill)
-    : await run(kind === 'salary' ? 'salary' : 'spend', { amount, note, account }, t.value.saved[kind])
-  if (ok) Object.assign(draft.value, { kind: 'spent', amount: '', note: '', due: '' })
+  const { kind, amount, note, account, to, fee, due } = draft.value
+  const [command, args] = {
+    spent: ['spend', { amount, note, account }],
+    moneyIn: ['receive', { amount, note, account }],
+    moved: ['move_money', { amount, fee, from: account, to }],
+    bill: ['add_bill', { amount, note, due: due || props.page.payday }],
+    salary: ['salary', { amount, note, account }],
+  }[kind] as [string, Record<string, unknown>]
+  const ok = await run(command, args, t.value.saved[kind])
+  if (ok) Object.assign(draft.value, { kind: 'spent', amount: '', note: '', fee: '', due: '' })
   await nextTick()
   amountBox.value?.focus({ preventScroll: true })
 }
@@ -129,9 +145,72 @@ async function pay(bill: number) {
   if (await run('pay_bill', { bill, account: payFrom.value || props.page.accounts[0].id }, t.value.saved.paid)) paying.value = 0
 }
 
+// ---- Changing a line that is already written.
+const open = ref<{ key: string; entry?: Entry; bill?: AheadRow }>()
+const openProblem = ref('')
+const openTop = computed(() => {
+  const i = lines.value.findIndex((l) => l.key === open.value?.key)
+  return i < 0 ? undefined : i * rowHeight.value
+})
+async function openRow(row: PastRow) {
+  if (open.value?.key === `e${row.id}`) return
+  try {
+    const entry = await call<Entry>('entry', { id: row.id })
+    paying.value = 0
+    openProblem.value = said.value = ''
+    // A fee opens the transfer it belongs to.
+    open.value = { key: `e${row.id}`, entry }
+  } catch (e) {
+    problem.value = t.value.errors[String(e)] ?? t.value.errors.other
+  }
+}
+function openBill(bill: AheadRow) {
+  paying.value = 0
+  openProblem.value = said.value = ''
+  open.value = { key: `bill${bill.id}`, bill }
+}
+async function closeRow() {
+  const key = open.value?.key
+  open.value = undefined
+  await nextTick()
+  const back = document.querySelector<HTMLElement>(`[data-key="${key}"] .name`)
+  if (back) back.focus({ preventScroll: true })
+  else amountBox.value?.focus({ preventScroll: true })
+}
+async function change(command: string, args: Record<string, unknown>, message: string) {
+  const { key, entry } = open.value!
+  const was = props.page.now.text
+  const typed = (args.changed as { amount?: string } | undefined)?.amount
+  const ok = await run(command, args, message, true)
+  if (!ok) {
+    openProblem.value = problem.value
+    problem.value = ''
+    return
+  }
+  await nextTick()
+  // The money is what the check said it was, whatever the lines say. Without a word this looks broken.
+  const same = props.page.now.text === was && entry && entry.kind !== 'transfer'
+  if (same && (command === 'delete_entry' || (typed !== undefined && typed !== entry.amount))) said.value = t.value.edit.held
+  if (command !== 'explain' && !command.startsWith('delete')) fresh.value = key
+  // A new date moves the line; follow it.
+  const i = lines.value.findIndex((l) => l.key === key), s = scroller.value!
+  const y = i * rowHeight.value + s.querySelector<HTMLElement>('.past')!.offsetTop
+  if (i >= 0 && (y < s.scrollTop || y > s.scrollTop + s.clientHeight - rowHeight.value * 2)) {
+    s.scrollTop = y - s.clientHeight / 2
+    top.value = s.scrollTop // draw the rows there now, not after the next scroll event
+  }
+  await nextTick()
+  closeRow()
+}
+const saveRow = (command: string, args: Record<string, unknown>) => change(command, args, command === 'explain' ? t.value.edit.listed : t.value.edit.changed)
+const removeRow = () => {
+  const { entry, bill } = open.value!
+  change(entry ? 'delete_entry' : 'delete_bill', { id: (entry ?? bill!).id }, t.value.edit.removed)
+}
+
 /** Typing a number anywhere starts an entry; Ctrl+Z takes the last one back. */
 function keys(e: KeyboardEvent) {
-  if (checking.value) return
+  if (checking.value || open.value) return
   const typing = (e.target as HTMLElement).matches('input, select')
   if ((e.ctrlKey || e.metaKey) && e.key === 'z') {
     const box = e.target as HTMLInputElement
@@ -143,10 +222,13 @@ function keys(e: KeyboardEvent) {
     amountBox.value?.focus({ preventScroll: true })
   } else if (e.key === 'Escape') paying.value = 0
 }
+/** Today's line, with its messages, is below what can be seen. */
+const away = computed(() => !!now.value && lines.value.length > 0 && top.value + height.value < now.value.offsetTop + rowHeight.value / 2)
 const checking = ref(false)
 const checkButton = ref<HTMLButtonElement>()
 const saveCheck = (reals: Real[]) => run('check_balances', { reals }, t.value.check.saved)
 function openCheck() {
+  open.value = undefined
   problem.value = said.value = ''
   checking.value = true
 }
@@ -189,12 +271,12 @@ const widths = computed(() => {
       <div class="filler line" aria-hidden="true"><i class="out" /><i class="in" /><i class="bal" /></div>
       <div role="table" :aria-label="t.entry" :aria-rowcount="lines.length" class="past" :style="{ height: `${lines.length * rowHeight}px` }">
         <div
-          v-for="(l, i) in shown" :key="l.key" role="row" :aria-rowindex="first + i + 1" class="line row"
-          :class="{ forward: l.forward, moved: l.row?.kind === 'transfer' && l.row.in, fresh: l.key === fresh }" :style="{ transform: `translateY(${(first + i) * rowHeight}px)` }"
+          v-for="(l, i) in shown" :key="l.key" role="row" :data-key="l.key" @click="l.row && openRow(l.row)" :aria-rowindex="first + i + 1" class="line row"
+            :class="{ can: l.row, forward: l.forward, moved: l.row?.kind === 'transfer' && l.row.in, fresh: l.key === fresh }" :style="{ transform: `translateY(${(first + i) * rowHeight}px)` }"
         >
           <template v-if="l.row">
             <span role="cell" class="date">{{ l.date && dateText(l.date) }}</span>
-            <span role="cell" class="what" :title="label(l.row)">{{ label(l.row) }}</span>
+            <span role="cell" class="what" :title="label(l.row)"><button class="name" :aria-label="t.edit.open(label(l.row))">{{ label(l.row) }}</button></span>
             <span role="cell" class="acct" :title="accountOf(l.row)">{{ accountOf(l.row) }}</span>
             <span role="cell" class="money out">{{ l.row.out }}</span>
             <span role="cell" class="money in">{{ l.row.in }}</span>
@@ -205,9 +287,13 @@ const widths = computed(() => {
             <span role="cell" class="money bal">{{ l.forward }}</span>
           </template>
         </div>
+        <LineEditor
+          v-if="open?.entry && openTop !== undefined" :key="open.key" class="over-row" :style="{ top: `${openTop}px` }" :entry="open.entry" :accounts="page.accounts"
+          :problem="openProblem" @save="saveRow" @remove="removeRow" @close="closeRow" @check="openCheck"
+        />
       </div>
 
-      <section ref="now" class="now" :aria-label="t.today">
+      <section ref="now" class="now" :inert="!!open" :aria-label="t.today">
         <div class="line row have">
           <strong class="date">{{ t.today }}</strong>
           <span class="what">{{ day(today(), { week: true }) }}</span>
@@ -223,23 +309,34 @@ const widths = computed(() => {
             ref="amountBox" v-model="draft.amount" class="field money w-amount" inputmode="decimal" autocomplete="off" maxlength="24"
             :placeholder="t.amount" :aria-label="t.amount" :aria-invalid="!!problem" aria-describedby="line-message" @input="problem = ''"
           />
-          <input v-model="draft.note" class="field w-note" autocomplete="off" maxlength="120" :placeholder="t.note[draft.kind]" :aria-label="t.note[draft.kind]" />
+          <select v-if="draft.kind === 'moved'" v-model="draft.account" class="field w-note" :aria-label="t.fromLabel">
+            <option v-for="a in page.accounts" :key="a.id" :value="a.id">{{ t.from(a.name) }}</option>
+          </select>
+          <input v-else v-model="draft.note" class="field w-note" autocomplete="off" maxlength="120" :placeholder="t.note[draft.kind]" :aria-label="t.note[draft.kind]" />
           <input v-if="draft.kind === 'bill'" class="field w-acct" type="date" :aria-label="t.due" :value="draft.due || page.payday" @input="draft.due = ($event.target as HTMLInputElement).value" />
+          <span v-else-if="draft.kind === 'moved'" class="w-acct two">
+            <select v-model="draft.to" class="field" :aria-label="t.toLabel">
+              <option v-for="a in page.accounts.filter((a) => a.id !== draft.account)" :key="a.id" :value="a.id">{{ t.to(a.name) }}</option>
+            </select>
+            <input v-model="draft.fee" class="field money" inputmode="decimal" autocomplete="off" maxlength="24" :placeholder="t.fee" :aria-label="t.fee" />
+          </span>
           <select v-else v-model="draft.account" class="field w-acct" :aria-label="t.spentFrom">
             <option v-for="a in page.accounts" :key="a.id" :value="a.id">{{ a.name }}</option>
           </select>
           <button class="main w-save">{{ t.add }}</button>
           <select v-model="draft.kind" class="field w-kind" :aria-label="t.kind">
-            <option value="spent">{{ t.spent }}</option><option value="bill">{{ t.bill }}</option><option value="salary">{{ t.salary }}</option>
+            <option value="spent">{{ t.spent }}</option><option value="moneyIn">{{ t.moneyIn }}</option><option v-if="page.accounts.length > 1" value="moved">{{ t.moved }}</option><option value="bill">{{ t.bill }}</option><option value="salary">{{ t.salary }}</option>
           </select>
         </form>
       </section>
 
       <div role="table" :aria-label="t.left" class="ahead">
-        <div v-for="r in page.ahead" :key="r.kind + r.id" role="row" class="line row coming" :class="{ fresh: r.kind + r.id === fresh }">
+        <template v-for="r in page.ahead" :key="r.kind + r.id">
+        <LineEditor v-if="open?.key === r.kind + r.id" :bill="r" :accounts="page.accounts" :problem="openProblem" @save="saveRow" @remove="removeRow" @close="closeRow" />
+        <div v-else role="row" :data-key="r.kind + r.id" class="line row coming" :class="{ can: r.kind === 'bill', fresh: r.kind + r.id === fresh }" @click="r.kind === 'bill' && openBill(r)">
           <span role="cell" class="date">{{ r.kind === 'bill' ? day(r.day) : '' }}</span>
-          <span role="cell" class="what" :title="aheadLabel(r)"><b v-if="r.overdue" class="tag">{{ t.overdue }}</b>{{ aheadLabel(r) }}</span>
-          <span role="cell" class="acct act">
+          <span role="cell" class="what" :title="aheadLabel(r)"><b v-if="r.overdue" class="tag">{{ t.overdue }}</b><button v-if="r.kind === 'bill'" class="name" :aria-label="t.edit.open(r.name)">{{ r.name }}</button><template v-else>{{ aheadLabel(r) }}</template></span>
+          <span role="cell" class="acct act" @click.stop>
             <template v-if="paying === r.id && r.kind === 'bill'">
               <select id="pay-from" v-model="payFrom" class="field" :aria-label="t.paidFrom" @keydown.enter.prevent="pay(r.id)">
                 <option v-for="a in page.accounts" :key="a.id" :value="a.id">{{ a.name }}</option>
@@ -253,8 +350,13 @@ const widths = computed(() => {
           <span role="cell" class="money in"><b v-if="r.short" class="tag short">{{ t.shortHere }}</b></span>
           <span role="cell" class="money bal" :class="{ short: r.short }">{{ r.balance.text }}</span>
         </div>
+        </template>
         <p v-if="!page.ahead.length" class="line row hint"><span /><span class="wide">{{ t.noBills }}</span></p>
       </div>
+      <p v-if="away && said && !open" class="away">
+        {{ said }}
+        <button v-if="page.can_undo && said !== t.undone" type="button" class="quiet" @click="undo">{{ t.undo }}</button>
+      </p>
     </main>
 
     <BalanceCheck v-if="checking" class="over" :accounts="page.accounts" :problem="problem" :save="saveCheck" @close="closeCheck" />
@@ -393,6 +495,21 @@ strong.date {
   padding-inline: var(--margin);
   border-block: var(--line) solid var(--rule-field);
 }
+.now[inert] > * {
+  opacity: 0.4;
+}
+.away {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: var(--row);
+  margin: 0 calc(-1 * var(--margin));
+  padding-inline: var(--margin);
+  background: var(--paper-lit);
+  border-top: var(--line) solid var(--rule-field);
+}
 .have {
   border: 0;
   height: auto;
@@ -513,6 +630,38 @@ h1 {
   from {
     background: var(--paper-lit);
   }
+}
+/* A line that can be opened. The words are the button; the whole line is the target. */
+.can {
+  cursor: pointer;
+}
+.can:hover {
+  background: var(--paper-press);
+}
+.name {
+  max-width: 100%;
+  padding: 0;
+  background: none;
+  border: 0;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+  cursor: pointer;
+}
+.what:has(.name:focus-visible) {
+  overflow: visible;
+}
+.over-row {
+  position: absolute;
+  inset-inline: 0;
+  z-index: 1;
+}
+.two {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 4.5rem;
+  gap: var(--s1);
 }
 /* Narrow, or very large text: date, entry, one amount, balance. */
 @container app (max-width: 47.5rem) {
