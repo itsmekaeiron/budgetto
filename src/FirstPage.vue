@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { call, dropTyped, keepTyped, type Page, type Payday } from './core'
 import { day, lang, setLang, t, today } from './words'
 
-const emit = defineEmits<{ done: [Page] }>()
+const emit = defineEmits<{ done: [Page]; find: [] }>()
 const rows = ref<{ name: string; kind: string; amount: string; fixed: boolean }[]>([
   { name: 'Cash', kind: 'cash', amount: '', fixed: true },
   { name: 'GCash', kind: 'ewallet', amount: '', fixed: true },
@@ -82,11 +82,15 @@ async function begin() {
         <button type="button" class="quiet" @click="setLang(lang === 'en' ? 'fil' : 'en')">{{ lang === 'en' ? 'Filipino' : 'English' }}</button>
       </div>
       <p class="problem" role="alert">{{ problem }}</p>
+      <button type="button" class="quiet find" @click="emit('find')">{{ t.copy.first }}</button>
     </form>
   </main>
 </template>
 
 <style scoped>
+.find {
+  margin-left: calc(-1 * var(--s2));
+}
 .start {
   height: 100%;
   overflow-y: auto;

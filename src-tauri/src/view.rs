@@ -28,6 +28,8 @@ pub struct Ready {
     /// The latest entry is after today, so the computer's date may be wrong.
     date_warning: bool,
     can_undo: bool,
+    /// When a copy was last saved somewhere the person chose.
+    last_copy: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -190,6 +192,7 @@ pub fn page(store: &Store, today: Date) -> Result<Page> {
         payday_overdue: left.payday_overdue,
         short,
         can_undo: can_undo(store)?,
+        last_copy: store.last_backup()?.map(|d| d.to_string()),
     })))
 }
 

@@ -5,8 +5,9 @@ use tauri::State;
 
 /// Errors reach the page as short codes, which it turns into plain words. They
 /// never carry amounts or notes.
-fn code(e: Error) -> &'static str {
+pub fn code(e: Error) -> &'static str {
     match e {
+        _ if e.is_damage() => "damaged",
         Error::BadAmount => "bad_amount",
         Error::NotPositive => "not_positive",
         Error::TooLarge => "too_large",
@@ -18,13 +19,12 @@ fn code(e: Error) -> &'static str {
         Error::SameAccount => "same_account",
         Error::NothingToUndo => "nothing_to_undo",
         Error::NewerVersion => "newer_version",
-        Error::NotABackup | Error::DamagedBackup => "damaged",
         Error::Io(_) | Error::Db(_) => "storage",
         _ => "other",
     }
 }
 
-type Answer<T> = std::result::Result<T, &'static str>;
+pub type Answer<T> = std::result::Result<T, &'static str>;
 
 /// Does the work and returns the fresh page.
 fn with(data: &State<Data>, today: &str, work: impl FnOnce(&mut Store, Date) -> Result<()>) -> Answer<Page> {
@@ -35,7 +35,7 @@ fn with(data: &State<Data>, today: &str, work: impl FnOnce(&mut Store, Date) -> 
 }
 
 /// Opens the data file on first use.
-fn using<T>(data: &State<Data>, today: &str, work: impl FnOnce(&mut Store, Date) -> Result<T>) -> Answer<T> {
+pub fn using<T>(data: &State<Data>, today: &str, work: impl FnOnce(&mut Store, Date) -> Result<T>) -> Answer<T> {
     let run = || {
         let today = Date::parse(today)?;
         let mut slot = data.store.lock().unwrap_or_else(|p| p.into_inner());
@@ -45,7 +45,11 @@ fn using<T>(data: &State<Data>, today: &str, work: impl FnOnce(&mut Store, Date)
             }
             *slot = Some(Store::open(&data.path)?);
         }
-        work(slot.as_mut().expect("opened above"), today)
+        let done = work(slot.as_mut().expect("opened above"), today);
+        if done.as_ref().is_err_and(Error::is_damage) {
+            *slot = None; // let go of it, so it can be moved aside
+        }
+        done
     };
     run().map_err(code)
 }

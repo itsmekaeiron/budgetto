@@ -15,7 +15,7 @@ mod money;
 mod payday;
 mod store;
 
-pub use backup::BackupInfo;
+pub use backup::{BackupInfo, KeptCopy};
 pub use check::{Ask, Finding, Real};
 pub use date::{Date, Weekday};
 pub use error::{Error, Result};
