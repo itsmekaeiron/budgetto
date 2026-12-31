@@ -1,4 +1,4 @@
-use crate::{db, Centavos, Date, Error, Result, Rule, Schedule, Shift, PHP};
+use crate::{db, Centavos, Date, Error, Result, RowKind, Rule, Schedule, Shift, PHP};
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 use std::path::{Path, PathBuf};
 
@@ -75,6 +75,22 @@ pub struct SetAside {
     pub name: String,
     pub amount: Centavos,
     pub bill: Option<Id>,
+}
+
+/// One entry with everything needed to change it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub id: Id,
+    pub kind: RowKind,
+    pub day: Date,
+    pub note: String,
+    pub category: Option<String>,
+    pub before_check: bool,
+    pub from: Option<Id>,
+    pub to: Option<Id>,
+    /// Always positive.
+    pub amount: Centavos,
+    pub fee: Centavos,
 }
 
 /// The difference between what the app expected and what the person has.
@@ -346,6 +362,23 @@ const BILL: &str = "SELECT id, name, centavos, due, card_id, paid_entry_id FROM 
 
 pub(crate) fn check_in(tx: &Transaction, account: Id, actual: Centavos, day: Date) -> Result<Id> {
     active_kind(tx, account)?;
+    // Checking again the same day, with nothing new in between, corrects the first
+    // check instead of stacking a second gap on top of it.
+    let earlier: Option<(Id, Option<Id>)> = tx
+        .query_row(
+            "SELECT k.id, k.entry_id FROM balance_check k WHERE k.account_id = ?1 AND k.day = ?2
+             AND NOT EXISTS (SELECT 1 FROM entry e JOIN line l ON l.entry_id = e.id
+                             WHERE l.account_id = ?1 AND e.day = ?2 AND e.kind <> 'unlisted'
+                             AND e.before_check = 0 AND e.id > k.after_entry_id)
+             ORDER BY k.id DESC LIMIT 1",
+            params![account, day],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if let Some((check, unlisted)) = earlier {
+        tx.execute("DELETE FROM balance_check WHERE id = ?", [check])?;
+        tx.execute("DELETE FROM entry WHERE id = ?", [unlisted])?;
+    }
     tx.execute(
         "INSERT INTO balance_check (account_id, day, actual, after_entry_id)
          VALUES (?,?,?, coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'entry'), 0))",
@@ -495,6 +528,63 @@ impl Store {
 
     pub fn add(&mut self, input: &EntryInput) -> Result<Id> {
         self.act("add_entry", |tx| insert_input(tx, input))
+    }
+
+    /// The day the ledger starts. Anything earlier is already in the starting balances.
+    pub fn first_day(&self) -> Result<Option<Date>> {
+        Ok(self.conn.query_row("SELECT min(day) FROM entry WHERE kind = 'opening'", [], |r| r.get(0))?)
+    }
+
+    /// An entry as it stands. A transfer's fee answers with the transfer itself.
+    pub fn entry(&self, id: Id) -> Result<Entry> {
+        let id: Id = self.conn.query_row("SELECT coalesce(fee_of, id) FROM entry WHERE id = ?", [id], |r| r.get(0))?;
+        Ok(self.conn.query_row(
+            "SELECT e.id, e.kind, e.day, e.note, e.category, e.before_check,
+                    max(CASE WHEN l.centavos < 0 THEN l.account_id END),
+                    max(CASE WHEN l.centavos > 0 THEN l.account_id END),
+                    max(abs(l.centavos)),
+                    coalesce((SELECT -sum(fl.centavos) FROM entry f JOIN line fl ON fl.entry_id = f.id
+                              WHERE f.fee_of = e.id), 0)
+             FROM entry e JOIN line l ON l.entry_id = e.id WHERE e.id = ? GROUP BY e.id",
+            [id],
+            |r| {
+                Ok(Entry {
+                    id: r.get(0)?,
+                    kind: RowKind::from_text(&r.get::<_, String>(1)?),
+                    day: r.get(2)?,
+                    note: r.get(3)?,
+                    category: r.get(4)?,
+                    before_check: r.get(5)?,
+                    from: r.get(6)?,
+                    to: r.get(7)?,
+                    amount: r.get(8)?,
+                    fee: r.get(9)?,
+                })
+            },
+        )?)
+    }
+
+    /// Says what (part of) an unlisted amount was. It goes before the balance check
+    /// that found it, so unlisted shrinks and the balance stays as checked. A bill
+    /// is marked paid for its own amount.
+    pub fn explain(&mut self, unlisted: Id, amount: Centavos, note: &str, bill: Option<Id>) -> Result<Id> {
+        let e = self.entry(unlisted)?;
+        if e.kind != RowKind::Unlisted {
+            return Err(Error::NotEditable);
+        }
+        self.act("explain", |tx| {
+            let simple =
+                |account| Simple { account, amount, day: e.day, note: note.into(), category: None, before_check: true };
+            match (e.from, e.to, bill) {
+                (Some(from), _, Some(b)) => {
+                    let amount = tx.query_row("SELECT centavos FROM bill WHERE id = ?", [b], |r| r.get(0))?;
+                    pay_bill_in(tx, b, from, amount, e.day, true)
+                }
+                (Some(from), _, None) => insert_input(tx, &EntryInput::Expense(simple(from))),
+                (None, Some(to), None) => insert_input(tx, &EntryInput::Income(simple(to))),
+                _ => Err(Error::NotFound),
+            }
+        })
     }
 
     /// Changes an entry in place. It stays the same kind of entry; salary is

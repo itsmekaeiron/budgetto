@@ -105,6 +105,7 @@ pub fn page(store: &Store, today: Date) -> Result<Page> {
                 id: r.entry,
                 kind: match r.kind {
                     RowKind::Opening => "opening",
+                    RowKind::Expense if r.category.as_deref() == Some("fees") => "fee",
                     RowKind::Expense => "expense",
                     RowKind::Income => "income",
                     RowKind::Salary => "salary",
@@ -242,4 +243,56 @@ pub fn findings(store: &Store, found: Vec<budgetto_core::Finding>) -> Result<Vec
                 .collect(),
         })
         .collect())
+}
+
+/// One entry, opened to be changed.
+#[derive(Serialize)]
+pub struct Entry {
+    id: Id,
+    kind: &'static str,
+    day: String,
+    note: String,
+    from: Option<Id>,
+    to: Option<Id>,
+    amount: String,
+    fee: String,
+    /// Accounts it uses that the page does not list, such as savings.
+    others: Vec<(Id, String)>,
+    /// For unlisted spending: unpaid bills it could have been.
+    bills: Vec<(Id, String, String)>,
+}
+
+pub fn entry(store: &Store, id: Id, today: Date) -> Result<Entry> {
+    let e = store.entry(id)?;
+    let unlisted = e.kind == RowKind::Unlisted;
+    let bills = if unlisted && e.from.is_some() { store.bills()? } else { Vec::new() };
+    Ok(Entry {
+        id: e.id,
+        kind: match e.kind {
+            RowKind::Opening => "opening",
+            RowKind::Expense => "expense",
+            RowKind::Income => "income",
+            RowKind::Salary => "salary",
+            RowKind::Transfer => "transfer",
+            RowKind::Unlisted if e.from.is_some() => "unlisted_out",
+            RowKind::Unlisted => "unlisted_in",
+        },
+        day: e.day.to_string(),
+        note: e.note,
+        others: store
+            .accounts()?
+            .into_iter()
+            .filter(|a| !a.spendable && (e.from == Some(a.id) || e.to == Some(a.id)))
+            .map(|a| (a.id, a.name))
+            .collect(),
+        from: e.from,
+        to: e.to,
+        amount: plain(e.amount),
+        fee: if e.fee == Centavos::ZERO { String::new() } else { plain(e.fee) },
+        bills: bills
+            .into_iter()
+            .filter(|b| b.paid_by.is_none() && b.amount <= e.amount && b.due <= today.plus_days(16))
+            .map(|b| (b.id, b.name, plain(b.amount)))
+            .collect(),
+    })
 }
