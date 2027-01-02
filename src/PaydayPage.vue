@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { call, keepTyped, type AheadRow, type Entry, type Page, type PastRow, type Ready, type Real, type Restored } from './core'
+import AccountsPage from './AccountsPage.vue'
 import BackupPage from './BackupPage.vue'
 import BalanceCheck from './BalanceCheck.vue'
 import LineEditor from './LineEditor.vue'
@@ -61,7 +62,7 @@ onBeforeUnmount(() => {
   removeEventListener('keydown', keys)
 })
 
-const names = computed(() => new Map(props.page.accounts.map((a) => [a.id, a.name])))
+const names = computed(() => new Map(props.page.names))
 const name = (id: number | null) => (id == null ? '' : (names.value.get(id) ?? ''))
 const accountOf = (r: PastRow) => (r.kind === 'transfer' ? [name(r.from), name(r.to)].filter(Boolean).join(' → ') : name(r.from ?? r.to))
 const label = (r: PastRow) => r.note || (r.kind === 'salary' ? t.value.salary : t.value[r.kind])
@@ -181,7 +182,7 @@ async function closeRow() {
 }
 async function change(command: string, args: Record<string, unknown>, message: string) {
   const { key, entry } = open.value!
-  const was = props.page.now.text
+  const was = props.page.now.text, had = new Set(props.page.accounts.map((a) => a.id))
   const typed = (args.changed as { amount?: string } | undefined)?.amount
   const ok = await run(command, args, message, true)
   if (!ok) {
@@ -193,6 +194,8 @@ async function change(command: string, args: Record<string, unknown>, message: s
   // The money is what the check said it was, whatever the lines say. Without a word this looks broken.
   const same = props.page.now.text === was && entry && entry.kind !== 'transfer'
   if (same && (command === 'delete_entry' || (typed !== undefined && typed !== entry.amount))) said.value = t.value.edit.held
+  const returned = props.page.accounts.find((a) => !had.has(a.id))
+  if (returned) said.value = t.value.accounts.back(returned.name)
   if (command !== 'explain' && !command.startsWith('delete')) fresh.value = key
   // A new date moves the line; follow it.
   const i = lines.value.findIndex((l) => l.key === key), s = scroller.value!
@@ -227,19 +230,22 @@ function keys(e: KeyboardEvent) {
 /** Today's line, with its messages, is below what can be seen. */
 const away = computed(() => !!now.value && lines.value.length > 0 && top.value + height.value < now.value.offsetTop + rowHeight.value / 2)
 /** What covers the ledger, if anything. */
-const over = ref<'' | 'check' | 'backup'>('')
+type Cover = 'check' | 'backup' | 'accounts'
+const over = ref<'' | Cover>('')
 const checking = computed(() => over.value === 'check')
 const checkButton = ref<HTMLButtonElement>()
 const backupButton = ref<HTMLButtonElement>()
+const accountsButton = ref<HTMLButtonElement>()
+const quietly = (command: string, args: Record<string, unknown>, message: string) => run(command, args, message, true)
 const saveCheck = (reals: Real[]) => run('check_balances', { reals }, t.value.check.saved)
-function cover(what: 'check' | 'backup') {
+function cover(what: Cover) {
   open.value = undefined
   problem.value = said.value = ''
   over.value = what
 }
 const openCheck = () => cover('check')
 async function closeOver() {
-  const button = checking.value ? checkButton : backupButton
+  const button = { check: checkButton, backup: backupButton, accounts: accountsButton }[over.value as Cover]
   over.value = ''
   problem.value = ''
   await nextTick()
@@ -396,6 +402,11 @@ const widths = computed(() => {
     <BalanceCheck v-if="checking" class="over" :accounts="page.accounts" :problem="problem" :save="saveCheck" @close="closeOver" />
     <BackupPage v-if="over === 'backup'" class="over" mode="page" :last="page.last_copy" @saved="copySaved" @restored="restored" @close="closeOver" />
 
+    <AccountsPage
+      v-if="over === 'accounts'" class="over" :page="page" :problem="problem" :said="said" :undoable="!!undoable" :run="quietly"
+      @undo="undo" @clear="problem = said = ''" @close="closeOver"
+    />
+
     <footer class="gutter" :class="{ brief: over }">
       <div class="total">
         <strong class="date" :title="t.payday(day(page.payday, { week: true }))">{{ day(page.payday) }}</strong>
@@ -412,6 +423,7 @@ const widths = computed(() => {
         </div>
         <p v-if="!over" class="tools">
           <button ref="checkButton" class="quiet" @click="openCheck">{{ t.check.open }}</button>
+          <button ref="accountsButton" class="quiet" @click="cover('accounts')">{{ t.accounts.open }}</button>
           <button ref="backupButton" class="quiet" @click="cover('backup')">{{ backupLabel }}</button>
         </p>
       </div>
@@ -773,6 +785,9 @@ h1 {
     grid-area: 2 / 4;
     border: 0;
   }
+  footer {
+    padding-block: var(--s2) var(--s1);
+  }
   .total {
     grid-template-columns: 3.5rem auto minmax(0, 1fr);
     column-gap: var(--s2);
@@ -781,10 +796,10 @@ h1 {
     grid-area: 1 / 2 / 2 / 4;
   }
   .tools {
-    grid-area: 3 / 1 / 4 / 3;
+    grid-area: 4 / 1 / 5 / 4;
   }
   .perday {
-    grid-area: 3 / 3;
+    grid-area: 3 / 1 / 4 / 4;
     white-space: normal;
   }
   .answer {

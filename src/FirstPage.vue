@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { nextTick, onMounted, ref } from 'vue'
 import { call, dropTyped, keepTyped, type Page, type Payday } from './core'
-import { day, lang, setLang, t, today } from './words'
+import PaydayChoice from './PaydayChoice.vue'
+import { lang, setLang, t, today } from './words'
 
 const emit = defineEmits<{ done: [Page]; find: [] }>()
 const rows = ref<{ name: string; kind: string; amount: string; fixed: boolean }[]>([
@@ -17,20 +18,11 @@ const next = ref('')
 const problem = ref('')
 const badRow = ref(-1)
 const firstBox = ref<HTMLInputElement[]>()
-const isToday = computed(() => next.value === today())
 
 onMounted(async () => {
   await nextTick()
   firstBox.value?.[0]?.focus()
 })
-watch(
-  payday,
-  async (p) => {
-    if (p.rule === 'two_weeks' && !p.from) return (next.value = '')
-    next.value = await call<string>('payday_preview', { payday: p }).catch(() => '')
-  },
-  { deep: true, immediate: true },
-)
 
 async function begin() {
   badRow.value = -1
@@ -41,7 +33,7 @@ async function begin() {
   }
   if (!next.value) return (problem.value = t.value.errors.bad_date)
   try {
-    const page = await call('set_up', { accounts, payday: payday.value, paidToday: paidToday.value && isToday.value })
+    const page = await call('set_up', { accounts, payday: payday.value, paidToday: paidToday.value && next.value === today() })
     dropTyped('setup')
     emit('done', page)
   } catch (e) {
@@ -65,16 +57,7 @@ async function begin() {
 
       <fieldset>
         <legend>{{ t.paydayQ }}</legend>
-        <div class="choices">
-          <label v-for="(text, key) in t.rules" :key="key"><input v-model="payday.rule" type="radio" name="rule" :value="key" /> {{ text }}</label>
-        </div>
-        <label v-if="payday.rule === 'two_weeks'" class="more">{{ t.firstDay }} <input v-model="payday.from" class="field" type="date" /></label>
-        <label v-if="payday.rule === 'monthly'" class="more">{{ t.dayOfMonth }} <input v-model.number="payday.day" class="field" type="number" min="1" max="31" /></label>
-        <label class="more">{{ t.shiftQ }}
-          <select v-model="payday.shift" class="field"><option v-for="(text, key) in t.shifts" :key="key" :value="key">{{ text }}</option></select>
-        </label>
-        <p v-if="next" class="next">{{ t.next(day(next, { week: true })) }}</p>
-        <label v-if="isToday" class="paid"><input v-model="paidToday" type="checkbox" /> {{ t.paidToday }}</label>
+        <PaydayChoice v-model:payday="payday" v-model:paid="paidToday" v-model:next="next" :paid-label="t.paidToday" />
       </fieldset>
 
       <div class="go">
@@ -131,31 +114,6 @@ fieldset {
   margin: var(--s8) 0 0;
   padding: 0;
 }
-.choices {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  margin: var(--s2) 0;
-}
-.choices label,
-.paid {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  min-height: var(--row);
-}
-input[type='radio'],
-input[type='checkbox'] {
-  width: 1.125rem;
-  height: 1.125rem;
-}
-.more {
-  display: grid;
-  grid-template-columns: 1fr 11rem;
-  gap: var(--s4);
-  align-items: center;
-  min-height: 3rem;
-}
-.next,
 .problem {
   font-weight: var(--strong);
 }

@@ -28,6 +28,10 @@ pub enum Error {
     NothingToUndo,
     /// Only an account with nothing in it can be put away.
     AccountNotEmpty,
+    /// There must always be one account to spend from.
+    LastAccount,
+    /// The change needs a removed account back, but another account has its name now.
+    RemovedAccount,
     /// The file is not a backup made by this app.
     NotABackup,
     /// The file is a backup, but it is damaged.
@@ -57,6 +61,8 @@ impl fmt::Display for Error {
             Error::NoSchedule => "no payday schedule yet",
             Error::NothingToUndo => "nothing to undo",
             Error::AccountNotEmpty => "account still has a balance",
+            Error::LastAccount => "the last account cannot be put away",
+            Error::RemovedAccount => "a removed account's name is taken",
             Error::NotABackup => "not a backup file",
             Error::DamagedBackup => "backup file is damaged",
             Error::NewerVersion => "file was made by a newer version",

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { call, dropTyped, keepTyped, type AccountView, type Ask, type Finding, type Real } from './core'
-import { day, lang, setLang, t, today } from './words'
+import { day, t, today } from './words'
 
 const props = defineProps<{ accounts: AccountView[]; problem: string; save: (reals: Real[]) => Promise<boolean> }>()
 const emit = defineEmits<{ close: [] }>()
@@ -105,7 +105,6 @@ const isBad = (id: number) => !!own.value && !!typed.value[id].actual.trim() && 
         <button class="main">{{ t.check.save }}</button>
         <button type="button" class="quiet" @click="emit('close')">{{ t.cancel }}</button>
         <strong role="alert">{{ own || problem }}</strong>
-        <button type="button" class="quiet lang" :lang="lang === 'en' ? 'fil' : 'en'" @click="setLang(lang === 'en' ? 'fil' : 'en')">{{ lang === 'en' ? 'Filipino' : 'English' }}</button>
       </div>
     </form>
   </main>
@@ -172,9 +171,6 @@ p {
   gap: var(--s2) var(--s4);
   align-items: center;
   padding-top: var(--s6);
-}
-.lang {
-  margin-left: auto;
 }
 @container app (max-width: 47.5rem) {
   .row {

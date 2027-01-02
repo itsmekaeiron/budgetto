@@ -17,7 +17,7 @@ export interface AheadRow {
 }
 export interface Ready {
   state: 'ready'
-  past: PastRow[]; now: Amount; accounts: AccountView[]; ahead: AheadRow[]
+  past: PastRow[]; now: Amount; accounts: AccountView[]; names: [number, string][]; schedule: Payday; ahead: AheadRow[]
   left: Amount; per_day: Amount; days: number; payday: string; payday_overdue: boolean
   short: { day: string; name: string | null; by: string } | null
   date_warning: boolean; can_undo: boolean; last_copy: string | null
