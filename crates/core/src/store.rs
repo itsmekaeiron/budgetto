@@ -104,6 +104,15 @@ pub struct Gap {
     pub maybe: Vec<Maybe>,
 }
 
+/// An unlisted amount found by a balance check.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Caught {
+    pub unlisted: Id,
+    pub account: Id,
+    pub day: Date,
+    pub amount: Centavos,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Maybe {
     PaidBill {
@@ -766,6 +775,26 @@ impl Store {
     /// an expense. Money set aside for the bill is released with it.
     pub fn pay_bill(&mut self, bill: Id, account: Id, amount: Centavos, day: Date, before_check: bool) -> Result<Id> {
         self.act("pay_bill", |tx| pay_bill_in(tx, bill, account, amount, day, before_check))
+    }
+
+    /// Unlisted spending that may already be this bill, likeliest first. Paying the
+    /// bill on top of it would count the money twice; use `explain` instead.
+    pub fn caught_by_check(&self, bill: Id, today: Date) -> Result<Vec<Caught>> {
+        let b = self.conn.query_row(&format!("{BILL} WHERE id = ?"), [bill], bill_from)?;
+        Ok(self
+            .conn
+            .prepare(
+                "SELECT e.id, l.account_id, e.day, -l.centavos FROM entry e JOIN line l ON l.entry_id = e.id
+                 JOIN account a ON a.id = l.account_id
+                 WHERE e.kind = 'unlisted' AND -l.centavos >= ?1 AND a.archived = 0 AND a.kind <> 'card'
+                 AND e.day BETWEEN ?2 AND ?3
+                 ORDER BY -l.centavos <> ?1, e.day DESC, e.id DESC LIMIT 3",
+            )?
+            // As in a balance check: a bill is not paid much more than two weeks early.
+            .query_map(params![b.amount, today.plus_days(-31).max(b.due.plus_days(-16)), today], |r| {
+                Ok(Caught { unlisted: r.get(0)?, account: r.get(1)?, day: r.get(2)?, amount: r.get(3)? })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn set_aside(&mut self, name: &str, amount: Centavos, bill: Option<Id>) -> Result<Id> {

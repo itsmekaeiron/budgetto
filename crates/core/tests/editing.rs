@@ -74,3 +74,30 @@ fn checking_again_the_same_day_corrects_the_first_check() {
     x.s.check_balance(x.cash, p("60"), day).unwrap();
     assert_eq!(unlisted(&x.s).iter().map(|u| u.1).collect::<Vec<_>>(), [p("-900"), p("-10")]);
 }
+
+#[test]
+fn a_bill_a_check_already_caught_is_found() {
+    let t = Temp::new("caught");
+    let mut x = setup(&t);
+    let day = d("2027-01-06");
+    let bill = x.s.add_bill("Meralco", p("1850"), d("2027-01-08"), None).unwrap();
+    let far = x.s.add_bill("Tuition", p("1000"), d("2027-02-20"), None).unwrap();
+    assert!(x.s.caught_by_check(bill, day).unwrap().is_empty());
+    x.s.check_balance(x.gcash, p("1950"), day).unwrap(); // 2,050 gone
+    x.s.check_balance(x.bank, p("3150"), day).unwrap(); // exactly 1,850 gone
+    x.s.check_balance(x.cash, p("100"), day).unwrap(); // 900: too small to be it
+    x.s.check_balance(x.card, p("-20000"), day).unwrap(); // a card is not where it was paid from
+
+    let found = x.s.caught_by_check(bill, day).unwrap();
+    let brief: Vec<_> = found.iter().map(|c| (c.account, c.amount, c.day)).collect();
+    assert_eq!(brief, [(x.bank, p("1850"), day), (x.gcash, p("2050"), day)], "the exact amount first");
+    assert!(x.s.caught_by_check(far, day).unwrap().is_empty(), "not paid six weeks early");
+    assert!(x.s.caught_by_check(bill, d("2027-02-07")).unwrap().is_empty(), "too long ago");
+
+    // Paying on top would take 1,850 twice; saying which one it was does not.
+    let before = x.s.left(day).unwrap().left;
+    x.s.explain(found[0].unlisted, p("0"), "", Some(bill)).unwrap();
+    assert_eq!(x.s.left(day).unwrap().left, before + p("1850"), "no longer held back, and already gone");
+    assert_eq!(balance(&x.s, x.bank), p("3150"));
+    assert!(x.s.caught_by_check(far, d("2027-02-10")).unwrap().is_empty());
+}

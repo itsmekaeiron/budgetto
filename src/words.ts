@@ -27,6 +27,11 @@ const en = {
   staleSome: (who: string, n: number) => `${who} not checked for ${n} days, so this may be off.`,
   stale: (n: number) => `Balances not checked for ${n} days, so this may be off.`,
   from: (n: string) => `From ${n}`, to: (n: string) => `To ${n}`, fromLabel: 'From', toLabel: 'To', fee: 'Fee',
+  caught: {
+    ask: (n: string) => `A balance check already found money gone that wasn’t listed. Was it ${n}?`,
+    yes: (a: string, from: string, d: string) => `Yes, part of the ₱${a} from ${from}, ${d}`, exact: (a: string, from: string, d: string) => `Yes, the ₱${a} from ${from}, ${d}`,
+    no: 'No, I paid it separately',
+  },
   copy: {
     open: 'Backup', none: 'Backup: none yet', old: (n: number) => `Backup: ${n} days old`,
     title: 'Keep a copy of your records', last: (d: string) => `You last saved a copy on ${d}.`,
@@ -111,6 +116,11 @@ const fil: typeof en = {
   staleSome: (who, n) => `${n} araw nang hindi natitingnan ang ${who}, kaya maaaring hindi ito eksakto.`,
   stale: (n) => `${n} araw nang hindi natitingnan ang mga balanse, kaya maaaring hindi ito eksakto.`,
   from: (n) => `Mula ${n}`, to: (n) => `Papunta ${n}`, fromLabel: 'Mula sa', toLabel: 'Papunta sa', fee: 'Fee',
+  caught: {
+    ask: (n) => `May nakita nang nabawas na wala sa listahan nang itugma mo ang balanse. ${n} ba iyon?`,
+    yes: (a, from, d) => `Oo, bahagi ng ₱${a} mula ${from}, ${d}`, exact: (a, from, d) => `Oo, ang ₱${a} mula ${from}, ${d}`,
+    no: 'Hindi, hiwalay ko itong binayaran',
+  },
   copy: {
     open: 'Backup', none: 'Backup: wala pa', old: (n) => `Backup: ${n} araw na`,
     title: 'Magtabi ng kopya ng mga tala mo', last: (d) => `Huli kang nag-save ng kopya noong ${d}.`,

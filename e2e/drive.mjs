@@ -62,7 +62,9 @@ export async function open(dir, { date = '2026-12-31T10:00:00', dark = false, wi
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' }] })
   await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `{const D=Date,shift=new D(${JSON.stringify(date)})-D.now();globalThis.Date=class extends D{constructor(...a){a.length?super(...a):super(D.now()+shift)}};
-    try{localStorage.setItem('lang',${JSON.stringify(lang)})}catch{};document.addEventListener('DOMContentLoaded',()=>document.documentElement.style.fontSize='${16 * zoom}px')}` })
+    try{localStorage.setItem('lang',${JSON.stringify(lang)})}catch{};
+    // Before anything is laid out, as on a computer already set to larger text.
+    const big=()=>document.documentElement&&(document.documentElement.style.fontSize='${16 * zoom}px');big()||new MutationObserver((_,o)=>big()&&o.disconnect()).observe(document,{childList:true})}` })
   await js('window.beforeReload = true')
   await send('Page.reload')
   await until(`!window.beforeReload && document.querySelector('.book,.start,.problem') && document.fonts.status==='loaded'`, 'first page')

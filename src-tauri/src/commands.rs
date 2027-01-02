@@ -320,6 +320,12 @@ pub fn add_bill(data: State<Data>, today: &str, amount: &str, note: &str, due: &
     with(&data, today, |s, _| s.add_bill(note, Centavos::parse(amount)?, Date::parse(due)?, None).map(drop))
 }
 
+/// Unlisted spending that may already be this bill, to ask about before paying it.
+#[tauri::command]
+pub fn caught_by_check(data: State<Data>, today: &str, bill: Id) -> Answer<Vec<view::Caught>> {
+    using(&data, today, |s, day| view::caught(s, bill, day))
+}
+
 /// Pays a bill for its listed amount.
 #[tauri::command]
 pub fn pay_bill(data: State<Data>, today: &str, bill: Id, account: Id) -> Answer<Page> {

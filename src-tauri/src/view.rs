@@ -299,3 +299,25 @@ pub fn entry(store: &Store, id: Id, today: Date) -> Result<Entry> {
             .collect(),
     })
 }
+
+#[derive(Serialize)]
+pub struct Caught {
+    unlisted: Id,
+    account: String,
+    day: String,
+    amount: String,
+}
+
+pub fn caught(store: &Store, bill: Id, today: Date) -> Result<Vec<Caught>> {
+    let names = store.account_names()?;
+    let name = |id| names.iter().find(|n| n.0 == id).map(|n| n.1.clone()).unwrap_or_default();
+    let found = store.caught_by_check(bill, today)?.into_iter();
+    Ok(found
+        .map(|c| Caught {
+            unlisted: c.unlisted,
+            account: name(c.account),
+            day: c.day.to_string(),
+            amount: plain(c.amount),
+        })
+        .collect())
+}

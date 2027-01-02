@@ -30,6 +30,7 @@ export interface Entry {
   id: number; kind: PastRow['kind']; day: string; note: string; from: number | null; to: number | null; amount: string; fee: string
   others: [number, string][]; bills: [number, string, string][]
 }
+export interface Caught { unlisted: number; account: string; day: string; amount: string }
 export type Page = { state: 'new' } | Ready
 export interface Payday { rule: string; from: string | null; day: number | null; shift: string }
 

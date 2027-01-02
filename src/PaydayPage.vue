@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { call, keepTyped, type AheadRow, type Entry, type Page, type PastRow, type Ready, type Real, type Restored } from './core'
+import { call, keepTyped, type AheadRow, type Caught, type Entry, type Page, type PastRow, type Ready, type Real, type Restored } from './core'
 import AccountsPage from './AccountsPage.vue'
 import BackupPage from './BackupPage.vue'
 import BalanceCheck from './BalanceCheck.vue'
@@ -137,6 +137,38 @@ const undo = () => (beforeRestore.value ? putBack() : run('undo', {}, t.value.un
 
 const paying = ref(0)
 const payFrom = ref(0)
+/** Unlisted spending a balance check found, which may already be this bill. */
+const caught = ref<{ bill: number; list: Caught[] }>()
+async function askPaying(bill: number) {
+  paying.value = 0
+  open.value = caught.value = undefined
+  try {
+    const list = await call<Caught[]>('caught_by_check', { bill })
+    if (!list.length) return startPaying(bill)
+    problem.value = said.value = ''
+    caught.value = { bill, list }
+    await nextTick()
+    const box = document.querySelector<HTMLElement>('.caught')
+    box?.querySelector('button')?.focus({ preventScroll: true })
+    box?.scrollIntoView({ block: 'nearest' })
+  } catch (e) {
+    problem.value = t.value.errors[String(e)] ?? t.value.errors.other
+  }
+}
+async function wasCaught(unlisted: number) {
+  if (await run('explain', { id: unlisted, amount: '', note: '', bill: caught.value!.bill }, t.value.saved.paid)) caught.value = undefined
+}
+function notCaught() {
+  const { bill } = caught.value!
+  caught.value = undefined
+  startPaying(bill)
+}
+async function dropCaught() {
+  const { bill } = caught.value!
+  caught.value = undefined
+  await nextTick()
+  document.querySelector<HTMLElement>(`[data-key="bill${bill}"] .act button`)?.focus({ preventScroll: true })
+}
 async function startPaying(bill: number) {
   payFrom.value = draft.value.account
   if (props.page.accounts.length === 1) return pay(bill)
@@ -160,6 +192,7 @@ async function openRow(row: PastRow) {
   try {
     const entry = await call<Entry>('entry', { id: row.id })
     paying.value = 0
+    caught.value = undefined
     openProblem.value = said.value = ''
     // A fee opens the transfer it belongs to.
     open.value = { key: `e${row.id}`, entry }
@@ -168,6 +201,7 @@ async function openRow(row: PastRow) {
   }
 }
 function openBill(bill: AheadRow) {
+  caught.value = undefined
   paying.value = 0
   openProblem.value = said.value = ''
   open.value = { key: `bill${bill.id}`, bill }
@@ -239,7 +273,7 @@ const accountsButton = ref<HTMLButtonElement>()
 const quietly = (command: string, args: Record<string, unknown>, message: string) => run(command, args, message, true)
 const saveCheck = (reals: Real[]) => run('check_balances', { reals }, t.value.check.saved)
 function cover(what: Cover) {
-  open.value = undefined
+  open.value = caught.value = undefined
   problem.value = said.value = ''
   over.value = what
 }
@@ -373,6 +407,12 @@ const widths = computed(() => {
       <div role="table" :aria-label="t.left" class="ahead">
         <template v-for="r in page.ahead" :key="r.kind + r.id">
         <LineEditor v-if="open?.key === r.kind + r.id" :bill="r" :accounts="page.accounts" :problem="openProblem" @save="saveRow" @remove="removeRow" @close="closeRow" />
+        <div v-else-if="caught?.bill === r.id && r.kind === 'bill'" class="caught" role="group" aria-labelledby="caught-ask" @keydown.esc.stop="dropCaught">
+          <p id="caught-ask">{{ t.caught.ask(r.name) }}</p>
+          <button v-for="(c, i) in caught.list" :key="c.unlisted" :class="i ? 'quiet' : 'main'" @click="wasCaught(c.unlisted)">{{ t.caught[c.amount === r.out ? 'exact' : 'yes'](c.amount, c.account, day(c.day)) }}</button>
+          <button class="quiet no" @click="notCaught">{{ t.caught.no }}</button>
+          <button class="quiet" @click="dropCaught">{{ t.cancel }}</button>
+        </div>
         <div v-else role="row" :data-key="r.kind + r.id" class="line row coming" :class="{ can: r.kind === 'bill', fresh: r.kind + r.id === fresh }" @click="r.kind === 'bill' && openBill(r)">
           <span role="cell" class="date">{{ r.kind === 'bill' ? day(r.day) : '' }}</span>
           <span role="cell" class="what" :title="aheadLabel(r)"><b v-if="r.overdue" class="tag">{{ t.overdue }}</b><button v-if="r.kind === 'bill'" class="name" :aria-label="t.edit.open(r.name)">{{ r.name }}</button><template v-else>{{ aheadLabel(r) }}</template></span>
@@ -383,7 +423,7 @@ const widths = computed(() => {
               </select>
               <button class="quiet" @click="pay(r.id)">{{ t.paid }}</button>
             </template>
-            <button v-else-if="r.kind === 'bill'" class="quiet" :aria-label="`${t.paid}: ${r.name}`" @click="startPaying(r.id)">{{ t.paid }}</button>
+            <button v-else-if="r.kind === 'bill'" class="quiet" :aria-label="`${t.paid}: ${r.name}`" @click="askPaying(r.id)">{{ t.paid }}</button>
             <template v-else>{{ r.kind === 'set_aside' ? t.setAside : '' }}</template>
           </span>
           <span role="cell" class="money out">{{ r.out }}</span>
@@ -628,6 +668,26 @@ footer {
 .pages {
   grid-row: 2;
 }
+.caught {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s4);
+  margin-inline: calc(-1 * var(--s3));
+  padding: var(--s3);
+  background: var(--paper-lit);
+  border: var(--line-ink) solid var(--rule-ink);
+  border-radius: var(--corner);
+}
+.caught p {
+  width: 100%;
+  margin: 0;
+}
+.caught button {
+  height: auto;
+  min-height: var(--control);
+  text-align: left;
+}
 .over {
   grid-row: 1 / 3;
 }
@@ -784,6 +844,9 @@ h1 {
   .coming .in {
     grid-area: 2 / 4;
     border: 0;
+  }
+  .caught {
+    margin-inline: 0;
   }
   footer {
     padding-block: var(--s2) var(--s1);

@@ -22,7 +22,16 @@ const accounts = (what) => async (a) => {
   if (what) await a.click(what)
   await a.js('await new Promise((r) => setTimeout(r, 300))')
 }
+const caught = async (a) => {
+  await a.click('.tools button'); await a.until(`document.querySelector('.real')`)
+  await a.js(`document.querySelectorAll('.real')[2].focus()`); await a.type('13045'); await a.key('Enter')
+  await a.until(`!document.querySelector('.check')`)
+  await a.js(`document.querySelector('.coming .act .quiet').click()`)
+  await a.until(`document.querySelector('.caught')`)
+  await a.js('await new Promise((r) => setTimeout(r, 600))')
+}
 const states = {
+  'caught-dark-narrow': ['normal', { dark: true, width: 400 }, caught], 'caught-200': ['normal', { zoom: 2 }, caught], 'caught-filipino': ['normal', { lang: 'fil' }, caught], 'caught-long': ['long', {}, caught],
   'accounts-dark': ['normal', { dark: true }, accounts('.add')], 'accounts-narrow': ['normal', { width: 400 }, accounts('.list .name')], 'accounts-200': ['normal', { zoom: 2 }, accounts()],
   'accounts-filipino': ['normal', { lang: 'fil', width: 400 }, accounts('.payday-change')], 'accounts-long': ['long', {}, accounts()], 'accounts-huge': ['huge', { width: 400 }, accounts()],
   'backup-dark': ['normal', { dark: true }, backup], 'backup-narrow': ['normal', { width: 400 }, backup], 'backup-200': ['normal', { zoom: 2 }, backup], 'backup-filipino': ['normal', { lang: 'fil' }, backup],

@@ -44,6 +44,7 @@ fn main() {
             commands::add_bill,
             commands::salary,
             commands::pay_bill,
+            commands::caught_by_check,
             commands::undo,
             commands::add_account,
             commands::rename_account,

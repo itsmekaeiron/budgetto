@@ -394,6 +394,34 @@ const tests = {
     assert.equal(await answer(b), '₱10,518.00')
     return [dir, b]
   },
+  async 'a bill already caught by a balance check is not counted twice'() {
+    const dir = folder('normal'), a = await open(dir)
+    await a.click('.tools button'); await a.until(`document.querySelector('.real')`)
+    await a.js(`document.querySelectorAll('.real')[2].focus()`); await a.type('13045'); await a.key('Enter')
+    // 2,000 left BPI unlisted: 10,518 - 2,000.
+    await total(a, '₱8,518.00')
+    const pay = () => a.click('.coming .quiet[aria-label*=Meralco]')
+    await pay()
+    await a.until(`document.querySelector('.caught')?.contains(document.activeElement)`, 'asked about the unlisted 2,000')
+    assert.match(await a.text('.caught'), /₱2,000\.00.*BPI.*Dec 31/s)
+    await a.shot('caught')
+    await a.key('Enter')
+    // Meralco is no longer waiting, and its money was already gone: 8,518 + 1,850.
+    await total(a, '₱10,368.00')
+    assert.match(await a.text('.past'), /Unlisted spending\s+BPI\s+150\.00/)
+    await a.key('z', 2); await total(a, '₱8,518.00')
+    // Escape changes nothing; "No" pays it as usual.
+    await pay(); await a.until(`document.querySelector('.caught')`); await a.key('Escape')
+    await a.until(`!document.querySelector('.caught')`); assert.equal(await answer(a), '₱8,518.00')
+    assert.match(await a.js(`return document.activeElement.getAttribute('aria-label')`), /Meralco/, 'focus goes back')
+    await pay(); await a.until(`document.querySelector('.caught')`)
+    await a.click('.caught .no'); await a.until(`document.activeElement.id==='pay-from'`)
+    await a.key('Enter'); await a.until(`!document.querySelector('.ahead').innerText.includes('Meralco')`)
+    assert.equal(await answer(a), '₱8,518.00')
+    // Rent is more than the unlisted amount, so there is nothing to ask.
+    await a.click('.coming .quiet[aria-label*=Rent]'); await a.until(`document.activeElement.id==='pay-from'`)
+    return [dir, a]
+  },
   async 'short before payday'() {
     const dir = folder('short'), a = await open(dir)
     assert.equal(await answer(a), '-₱832.00') // 768.00 left with 4,500 rent; rent here is 6,100
